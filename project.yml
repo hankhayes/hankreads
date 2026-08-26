@@ -1,0 +1,44 @@
+name: HankReads
+options:
+  bundleIdPrefix: com.hank
+  deploymentTarget:
+    # iOS 26 so Liquid Glass (.buttonStyle(.glass)) can be used directly rather
+    # than behind availability shims. The phone this runs on must be on 26.
+    iOS: "26.0"
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: NO
+targets:
+  HankReads:
+    type: application
+    platform: iOS
+    sources:
+      - HankReads
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hank.HankReads
+        PRODUCT_NAME: HankReads
+        INFOPLIST_FILE: HankReads/Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        # Set DEVELOPMENT_TEAM (here or in Xcode) to build for a real device.
+        # Simulator builds need no team.
+
+  hankreadsd:
+    type: tool
+    platform: macOS
+    sources:
+      - hankreadsd
+      - Shared
+    settings:
+      base:
+        PRODUCT_NAME: hankreadsd
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"

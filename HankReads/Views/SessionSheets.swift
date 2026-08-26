@@ -1,0 +1,350 @@
+import SwiftUI
+
+/// Prompt shown when a book is marked finished. Both fields are optional — the
+/// spec is explicit that finishing shouldn't be gated on writing a review, so
+/// "Save" is always enabled.
+struct FinishSessionSheet: View {
+    let session: ReadingSession
+
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var rating: Double?
+    @State private var review: String = ""
+
+    init(session: ReadingSession) {
+        self.session = session
+        _rating = State(initialValue: session.rating)
+        _review = State(initialValue: session.review ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Rating") {
+                    VStack(spacing: 10) {
+                        StarRating(rating: $rating, interactive: true, size: 30, spacing: 8)
+                        HStack {
+                            Text(rating.map { "\($0.formatted()) of 5" } ?? "Not rated")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if rating != nil {
+                                Button("Clear") { rating = nil }
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                }
+
+                Section("Review") {
+                    TextEditor(text: $review)
+                        .frame(minHeight: 120)
+                }
+            }
+            .navigationTitle("Finished")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Skip") {
+                        // Skipping still completes the session — you finished
+                        // the book either way.
+                        store.finish(session)
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        store.finish(session, rating: rating, review: review)
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Prompt shown when a book is abandoned. Records no finish date, by design.
+struct AbandonSessionSheet: View {
+    let session: ReadingSession
+
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var reason: String = ""
+
+    init(session: ReadingSession) {
+        self.session = session
+        _reason = State(initialValue: session.didNotFinishReason ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextEditor(text: $reason)
+                        .frame(minHeight: 120)
+                } header: {
+                    Text("Why did you stop?")
+                } footer: {
+                    Text("Optional. No finish date is recorded for an abandoned book.")
+                }
+            }
+            .navigationTitle("Did Not Finish")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Skip") {
+                        store.abandon(session)
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        store.abandon(session, reason: reason)
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Full editor for any session, current or past. The spec requires sessions be
+/// editable and deletable at any time, so every field is reachable here —
+/// including clearing the dates back to unknown.
+struct SessionEditorSheet: View {
+    let session: ReadingSession
+
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var hasStart: Bool
+    @State private var start: Date
+    @State private var hasFinish: Bool
+    @State private var finish: Date
+    @State private var didNotFinish: Bool
+    @State private var rating: Double?
+    @State private var review: String
+    @State private var reason: String
+    @State private var confirmingDelete = false
+
+    init(session: ReadingSession) {
+        self.session = session
+        _hasStart = State(initialValue: session.startDate != nil)
+        _start = State(initialValue: session.startDate ?? Date())
+        _hasFinish = State(initialValue: session.finishDate != nil)
+        _finish = State(initialValue: session.finishDate ?? Date())
+        _didNotFinish = State(initialValue: session.didNotFinish)
+        _rating = State(initialValue: session.rating)
+        _review = State(initialValue: session.review ?? "")
+        _reason = State(initialValue: session.didNotFinishReason ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Dates") {
+                    Toggle("Start date", isOn: $hasStart)
+                    if hasStart {
+                        DatePicker("Started", selection: $start, displayedComponents: .date)
+                    }
+                    Toggle("Finish date", isOn: $hasFinish)
+                    if hasFinish {
+                        DatePicker("Finished", selection: $finish, displayedComponents: .date)
+                    }
+                }
+
+                Section {
+                    Toggle("Did not finish", isOn: $didNotFinish)
+                } footer: {
+                    if didNotFinish {
+                        Text("An abandoned session keeps no finish date.")
+                    }
+                }
+
+                if !didNotFinish {
+                    Section("Rating") {
+                        VStack(spacing: 10) {
+                            StarRating(rating: $rating, interactive: true, size: 28, spacing: 8)
+                            if rating != nil {
+                                Button("Clear rating") { rating = nil }.font(.caption)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                    }
+
+                    Section("Review") {
+                        TextEditor(text: $review).frame(minHeight: 100)
+                    }
+                } else {
+                    Section("Why you stopped") {
+                        TextEditor(text: $reason).frame(minHeight: 100)
+                    }
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        confirmingDelete = true
+                    } label: {
+                        Text("Delete Session").frame(maxWidth: .infinity)
+                    }
+                } footer: {
+                    Text("Removes this session and its rating and review. The book stays in your library.")
+                }
+            }
+            .navigationTitle("Edit Session")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }
+                }
+            }
+        }
+        // An `alert`, not a `confirmationDialog`, and attached to the
+        // NavigationStack rather than the Form: a confirmation dialog anchors
+        // itself to its presenting container, so raised from a Form row inside
+        // a sheet it lands mid-screen instead of at the bottom edge. An alert
+        // is centred no matter what presented it.
+        .alert("Delete this session?", isPresented: $confirmingDelete) {
+            Button("Delete", role: .destructive) {
+                store.delete(session)
+                dismiss()
+            }
+            // `confirmationDialog` supplies Cancel automatically; an alert
+            // does not.
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("This can't be undone.")
+        }
+    }
+
+    private func save() {
+        var updated = session
+        updated.startDate = hasStart ? start : nil
+        updated.didNotFinish = didNotFinish
+        // Enforce the invariant rather than trusting the toggles: an abandoned
+        // session must never carry a finish date, or it reads as completed on
+        // the Home shelves.
+        updated.finishDate = didNotFinish ? nil : (hasFinish ? finish : nil)
+        updated.rating = didNotFinish ? nil : rating
+        updated.review = didNotFinish || review.isEmpty ? nil : review
+        updated.didNotFinishReason = didNotFinish && !reason.isEmpty ? reason : nil
+
+        store.update(updated)
+        dismiss()
+    }
+}
+
+/// Edits the book's own fields. `dateAdded` is editable per the spec; the rest
+/// is here because Open Library's crowd-sourced data is sometimes wrong and
+/// there's no reason to be stuck with it.
+struct BookEditorSheet: View {
+    let book: Book
+
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var title: String
+    @State private var authors: String
+    @State private var publisher: String
+    @State private var publishedDate: String
+    @State private var pageCount: String
+    @State private var isbn: String
+    @State private var blurb: String
+    @State private var dateAdded: Date
+
+    init(book: Book) {
+        self.book = book
+        _title = State(initialValue: book.title)
+        _authors = State(initialValue: book.authors.joined(separator: ", "))
+        _publisher = State(initialValue: book.publisher ?? "")
+        _publishedDate = State(initialValue: book.publishedDate ?? "")
+        _pageCount = State(initialValue: book.pageCount.map(String.init) ?? "")
+        _isbn = State(initialValue: book.isbn ?? "")
+        _blurb = State(initialValue: book.blurb ?? "")
+        _dateAdded = State(initialValue: book.dateAdded)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Book") {
+                    LabeledContent("Title") {
+                        TextField("Title", text: $title).multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("Authors") {
+                        TextField("Comma separated", text: $authors)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+
+                Section("Edition") {
+                    LabeledContent("Publisher") {
+                        TextField("Publisher", text: $publisher).multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("Published") {
+                        TextField("e.g. 2015", text: $publishedDate)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("Pages") {
+                        TextField("Pages", text: $pageCount)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("ISBN") {
+                        TextField("ISBN", text: $isbn)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+
+                Section("Added") {
+                    DatePicker("Date added", selection: $dateAdded, displayedComponents: .date)
+                }
+
+                Section("About") {
+                    TextEditor(text: $blurb).frame(minHeight: 120)
+                }
+            }
+            .navigationTitle("Edit Book")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }.disabled(title.trimmed.isEmpty)
+                }
+            }
+        }
+    }
+
+    private func save() {
+        var updated = book
+        updated.title = title.trimmed
+        updated.authors = authors
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        updated.publisher = publisher.nilIfEmpty
+        updated.publishedDate = publishedDate.nilIfEmpty
+        updated.pageCount = Int(pageCount.trimmed)
+        updated.isbn = isbn.nilIfEmpty
+        updated.blurb = blurb.nilIfEmpty
+        updated.dateAdded = dateAdded
+
+        store.update(updated)
+        dismiss()
+    }
+}
+
+extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    var nilIfEmpty: String? { trimmed.isEmpty ? nil : trimmed }
+}
