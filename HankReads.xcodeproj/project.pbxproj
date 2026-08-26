@@ -17,10 +17,12 @@
 		4018E935DAA72DD3F1EF20A6 /* StarRating.swift in Sources */ = {isa = PBXBuildFile; fileRef = C09F1D3D20AD78482F2F8817 /* StarRating.swift */; };
 		4CD00D9B9D387BCE2D0527B8 /* HankReadsApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 599E6EE9E689C5FABBF38BF4 /* HankReadsApp.swift */; };
 		4DF6C393726C8C11944D479C /* LibrarySnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88A9B75F674CB60447E7866E /* LibrarySnapshot.swift */; };
+		593F9BF74D83F439C4FF75EE /* BookActionButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739F802113EF07ECA10D8BC8 /* BookActionButton.swift */; };
 		5B05D513A0479FA6E314D8CD /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98CDAEBB9E36C51801F80D5E /* SettingsView.swift */; };
 		5FC7825167C58595027CBB14 /* LibraryFileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20B07EE81FF29DA36EA53F7 /* LibraryFileStore.swift */; };
 		6DCF2995C57D3CC0A11AC30A /* SessionSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 934323C1A0C33724A7CBF75A /* SessionSheets.swift */; };
 		889559C7B268012151CE4C08 /* EditionPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED649E1625F4EF0BE3A0B796 /* EditionPickerView.swift */; };
+		8A5AFBEC5C1DE171A680CDCA /* ExpandableText.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4E85C991AB660EE1C3BC75 /* ExpandableText.swift */; };
 		9704E3CA4BD70C8CD9D8817B /* LocalAddresses.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DD0166B6C90BDD7BC9CF75F /* LocalAddresses.swift */; };
 		9DB5E0FF8129FD3FC26750E6 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0595B13A7C3897F2BA18371 /* main.swift */; };
 		A4D9A73223B1346E3323A44C /* Shelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = C67E34184B3DC306ACD97C3C /* Shelf.swift */; };
@@ -49,6 +51,7 @@
 		4381BDB8DFC81AD56AC392E1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		461EA83A2440FD7C95EE0ECA /* HTTPMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPMessage.swift; sourceTree = "<group>"; };
 		599E6EE9E689C5FABBF38BF4 /* HankReadsApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HankReadsApp.swift; sourceTree = "<group>"; };
+		739F802113EF07ECA10D8BC8 /* BookActionButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookActionButton.swift; sourceTree = "<group>"; };
 		788AAD0547A29EE845CAC150 /* BookCover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookCover.swift; sourceTree = "<group>"; };
 		8808076D98E038685F171BA7 /* hankreadsd */ = {isa = PBXFileReference; includeInIndex = 0; path = hankreadsd; sourceTree = BUILT_PRODUCTS_DIR; };
 		88A9B75F674CB60447E7866E /* LibrarySnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySnapshot.swift; sourceTree = "<group>"; };
@@ -67,6 +70,7 @@
 		EC0939F0F7755016858F50CE /* HankReads.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HankReads.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		ED649E1625F4EF0BE3A0B796 /* EditionPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditionPickerView.swift; sourceTree = "<group>"; };
 		F00847D8B315C34CC7FAD1FF /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		FF4E85C991AB660EE1C3BC75 /* ExpandableText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpandableText.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -96,8 +100,10 @@
 		40E48BDB9BDAE9CB4111F963 /* Components */ = {
 			isa = PBXGroup;
 			children = (
+				739F802113EF07ECA10D8BC8 /* BookActionButton.swift */,
 				788AAD0547A29EE845CAC150 /* BookCover.swift */,
 				08CB4A92914EDF2927E2F5D5 /* CachedAsyncImage.swift */,
+				FF4E85C991AB660EE1C3BC75 /* ExpandableText.swift */,
 				C09F1D3D20AD78482F2F8817 /* StarRating.swift */,
 			);
 			path = Components;
@@ -272,10 +278,12 @@
 			buildActionMask = 2147483647;
 			files = (
 				234C63E787A26B9D9F06C555 /* Book.swift in Sources */,
+				593F9BF74D83F439C4FF75EE /* BookActionButton.swift in Sources */,
 				E163985FF1B62A67AA1D0247 /* BookCover.swift in Sources */,
 				EC4B53B7A61B39217FD44EC9 /* BookDetailsView.swift in Sources */,
 				355082085357F8F0B1B8585D /* CachedAsyncImage.swift in Sources */,
 				889559C7B268012151CE4C08 /* EditionPickerView.swift in Sources */,
+				8A5AFBEC5C1DE171A680CDCA /* ExpandableText.swift in Sources */,
 				4CD00D9B9D387BCE2D0527B8 /* HankReadsApp.swift in Sources */,
 				CEAEB8864C6FBD02377E4891 /* HomeView.swift in Sources */,
 				DE65F297ACEEBB02B01CD355 /* LibrarySnapshot.swift in Sources */,

@@ -14,7 +14,13 @@ struct BookCover: View {
     var authors: String = ""
     var width: CGFloat = 104
 
-    private var height: CGFloat { width * 1.5 }
+    /// Standard book proportion (2:3). Exposed so callers can lay content out
+    /// against a cover's bottom edge without duplicating the ratio.
+    static let aspectRatio: CGFloat = 1.5
+
+    static func height(forWidth width: CGFloat) -> CGFloat { width * aspectRatio }
+
+    private var height: CGFloat { Self.height(forWidth: width) }
     private var cornerRadius: CGFloat { max(3, width * 0.035) }
 
     var body: some View {

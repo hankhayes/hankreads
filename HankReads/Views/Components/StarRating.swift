@@ -70,18 +70,3 @@ private struct RatingGesture: ViewModifier {
         rating = min(max(steps, ReadingSession.ratingStep), 5.0)
     }
 }
-
-/// Compact read-only form for list rows: "★ 4.5".
-struct RatingBadge: View {
-    let rating: Double
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "star.fill").font(.caption2)
-            Text(rating.formatted(.number.precision(.fractionLength(0...1))))
-                .font(.caption.weight(.medium))
-                .monospacedDigit()
-        }
-        .foregroundStyle(.tint)
-    }
-}

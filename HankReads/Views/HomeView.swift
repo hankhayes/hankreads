@@ -69,24 +69,34 @@ private struct CurrentlyReadingCard: View {
     @Environment(LibraryStore.self) private var store
     let book: Book
 
-    @State private var finishing: ReadingSession?
+    private static let coverWidth: CGFloat = 96
 
     private var session: ReadingSession? {
         store.snapshot.activeSession(for: book.id)
     }
 
     var body: some View {
-        // The link and the button are **siblings**, not nested: a Button placed
-        // inside a NavigationLink's label never receives its own taps — the
-        // link takes them — so "I'm finished" would just open the detail page.
-        VStack(alignment: .leading, spacing: 12) {
+        // Mirrors the BookDetails hero: cover on the left, text pinned to the
+        // top, actions pushed down to the cover's bottom edge.
+        //
+        // The cover and the text are **two separate links** rather than one
+        // wrapping the whole row. A Button placed inside a NavigationLink's
+        // label never receives its own taps — the link takes them — so the
+        // action button has to sit outside any link, which means the link can't
+        // enclose the column it lives in.
+        HStack(alignment: .top, spacing: 16) {
             NavigationLink(value: book.id) {
-                HStack(alignment: .top, spacing: 16) {
-                    BookCover(book: book, width: 96)
+                BookCover(book: book, width: Self.coverWidth)
+            }
+            .buttonStyle(.plain)
 
-                    VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
+                NavigationLink(value: book.id) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(book.title)
-                            .font(.title3.weight(.semibold))
+                            // `.title3` is 20pt at default sizing; this is
+                            // that minus 4.
+                            .font(.system(size: 16, weight: .semibold))
                             .lineLimit(3)
                             .multilineTextAlignment(.leading)
                         Text(book.authorLine)
@@ -103,29 +113,24 @@ private struct CurrentlyReadingCard: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
 
-            if let session {
-                Button {
-                    finishing = session
-                } label: {
-                    Text("I'm finished")
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
+                Spacer(minLength: 8)
+
+                BookActionButton(bookID: book.id)
             }
+            // `minHeight`, not `height`: match the cover, but let the column
+            // grow past it rather than clipping a long title.
+            .frame(
+                minHeight: BookCover.height(forWidth: Self.coverWidth),
+                alignment: .topLeading
+            )
         }
         .padding(14)
         // `secondarySystemBackground`, not `secondarySystemGrouped`: this page
         // sits on the plain system background, where the grouped colour is also
         // white and the card disappears entirely.
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
-        .sheet(item: $finishing) { session in
-            FinishSessionSheet(session: session)
-        }
     }
 }
 
@@ -162,14 +167,19 @@ private struct ShelfTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             BookCover(book: book, width: 104)
-            Text(book.title)
-                .font(.caption.weight(.medium))
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-            Text(book.authorLine)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+
+            // Nested so the title/author gap is independent of the gap under
+            // the cover — a single stack spacing would move both together.
+            VStack(alignment: .leading, spacing: 2) {
+                Text(book.title)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(book.authorLine)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
         .frame(width: 104, alignment: .leading)
     }

@@ -11,8 +11,6 @@ struct BookDetailsView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
-    @State private var finishing: ReadingSession?
-    @State private var abandoning: ReadingSession?
     @State private var editingSession: ReadingSession?
     @State private var editingBook = false
     @State private var confirmingDelete = false
@@ -51,8 +49,6 @@ struct BookDetailsView: View {
                 }
             }
         }
-        .sheet(item: $finishing) { FinishSessionSheet(session: $0) }
-        .sheet(item: $abandoning) { AbandonSessionSheet(session: $0) }
         .sheet(item: $editingSession) { SessionEditorSheet(session: $0) }
         .sheet(isPresented: $editingBook) {
             if let book { BookEditorSheet(book: book) }
@@ -77,13 +73,12 @@ struct BookDetailsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 heroSection(book)
-                actionButton(book)
                 metadata(book)
 
                 if let blurb = book.blurb, !blurb.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("About").font(.headline)
-                        Text(blurb)
+                        ExpandableText(text: blurb, lineLimit: 6)
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -95,119 +90,66 @@ struct BookDetailsView: View {
         }
     }
 
+    private static let heroCoverWidth: CGFloat = 128
+
     private func heroSection(_ book: Book) -> some View {
         HStack(alignment: .top, spacing: 18) {
-            BookCover(book: book, width: 128)
+            BookCover(book: book, width: Self.heroCoverWidth)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(book.title)
-                    .font(.title2.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(book.authorLine)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-
-                if let latest = sessions.first(where: { $0.rating != nil }),
-                   let rating = latest.rating {
-                    StarRating(rating: .constant(rating), size: 15)
-                        .padding(.top, 4)
+                // Nested so the title/author gap is independent of the spacing
+                // below — one stack spacing would move both together.
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(book.title)
+                        // `.title2` is 22pt at default sizing; this is that
+                        // minus 4.
+                        .font(.system(size: 18, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(book.authorLine)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
 
-                ShelfBadge(shelf: store.snapshot.shelf(for: book))
-                    .padding(.top, 4)
+                // Pushes the status and actions down so they sit on the cover's
+                // bottom edge, however tall the title runs.
+                Spacer(minLength: 10)
+
+                if let session = currentOrLatestSession {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(session.statusLine)
+                            .font(.caption.weight(.medium))
+                        Text(session.dateLine)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        if session.rating != nil {
+                            // Read-only: rating is edited through the session.
+                            // +2 on top of the stack's 3pt spacing — the stars
+                            // otherwise crowd the date line.
+                            StarRating(rating: .constant(session.rating), size: 11, spacing: 2)
+                                .padding(.top, 2)
+                        }
+                    }
+                }
+
+                BookActionButton(bookID: bookID)
             }
+            // `minHeight`, not `height`: match the cover, but let the column
+            // grow past it rather than clipping a long title.
+            .frame(
+                minHeight: BookCover.height(forWidth: Self.heroCoverWidth),
+                alignment: .topLeading
+            )
+
             Spacer(minLength: 0)
         }
     }
 
-    // MARK: - The action button
-
-    /// A split button: the main action, plus a chevron opening the alternates.
-    /// Its three states are driven purely by session history — see `Action`.
-    @ViewBuilder
-    private func actionButton(_ book: Book) -> some View {
-        let action = Action(hasActive: activeSession != nil, hasHistory: !sessions.isEmpty)
-
-        HStack(spacing: 6) {
-            Button {
-                perform(action.primary, book: book)
-            } label: {
-                Text(action.primary.label)
-                    .font(.subheadline.weight(.semibold))
-            }
-            // Plain `.glass`, not `.glassProminent` — the prominent variant is
-            // tinted, and the point was to get away from the solid blue.
-            .buttonStyle(.glass)
-
-            Menu {
-                ForEach(action.alternates, id: \.self) { option in
-                    Button(option.label) { perform(option, book: book) }
-                }
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.footnote.weight(.semibold))
-            }
-            .buttonStyle(.glass)
-
-            // Sized to their content and left-aligned rather than stretched
-            // across the page.
-            Spacer(minLength: 0)
-        }
-        .controlSize(.regular)
-    }
-
-    /// The three states from the spec, and what each offers.
-    private struct Action {
-        let hasActive: Bool
-        let hasHistory: Bool
-
-        var primary: Option {
-            if hasActive { return .finished }
-            return hasHistory ? .readAgain : .startReading
-        }
-
-        var alternates: [Option] {
-            if hasActive { return [.stopReading] }
-            if hasHistory { return [.wantToRead] }
-            return [.wantToRead, .alreadyRead]
-        }
-    }
-
-    private enum Option: Hashable {
-        case startReading, finished, readAgain
-        case wantToRead, alreadyRead, stopReading
-
-        var label: String {
-            switch self {
-            case .startReading: "Start reading"
-            case .finished:     "I'm finished"
-            case .readAgain:    "Read again"
-            case .wantToRead:   "Want to read"
-            case .alreadyRead:  "Already read"
-            case .stopReading:  "Stop reading"
-            }
-        }
-    }
-
-    private func perform(_ option: Option, book: Book) {
-        switch option {
-        case .startReading, .readAgain:
-            store.startReading(book)
-
-        case .finished:
-            if let active = activeSession { finishing = active }
-
-        case .stopReading:
-            if let active = activeSession { abandoning = active }
-
-        case .wantToRead:
-            store.setWantToRead(book, true)
-
-        case .alreadyRead:
-            // Log the completed session, then immediately offer to rate it —
-            // same prompt as finishing a book normally.
-            finishing = store.markAlreadyRead(book)
-        }
+    /// The session in focus: the one in progress, else the most recent.
+    /// `sessions` is newest-first, so `first` is the latest. Summarised beside
+    /// the cover; the full run stays in History, which is also where a review
+    /// or a did-not-finish reason is read.
+    private var currentOrLatestSession: ReadingSession? {
+        activeSession ?? sessions.first
     }
 
     // MARK: - Metadata
@@ -305,15 +247,17 @@ private struct SessionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(statusLine)
+                Text(session.statusLine)
                     .font(.subheadline.weight(.medium))
                 Spacer()
-                if let rating = session.rating {
-                    RatingBadge(rating: rating)
+                if session.rating != nil {
+                    // Read-only: rating is edited by tapping into the session.
+                    // Same 11pt as the hero, so ratings read consistently.
+                    StarRating(rating: .constant(session.rating), size: 11, spacing: 2)
                 }
             }
 
-            Text(dateLine)
+            Text(session.dateLine)
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -343,18 +287,23 @@ private struct SessionCard: View {
         .onTapGesture(perform: onEdit)
     }
 
-    private var statusLine: String {
-        if session.isActive { return "Currently reading" }
-        if session.didNotFinish { return "Did not finish" }
+}
+
+/// Shared by the status card and the History rows, which show the same session
+/// two ways — keeping the wording in one place stops them drifting apart.
+extension ReadingSession {
+    var statusLine: String {
+        if isActive { return "Currently reading" }
+        if didNotFinish { return "Did not finish" }
         return "Finished"
     }
 
-    private var dateLine: String {
-        let formatter: (Date) -> String = { $0.formatted(date: .abbreviated, time: .omitted) }
-        return switch (session.startDate, session.finishDate) {
-        case let (start?, finish?): "\(formatter(start)) – \(formatter(finish))"
-        case let (start?, nil):     "Started \(formatter(start))"
-        case let (nil, finish?):    "Finished \(formatter(finish))"
+    var dateLine: String {
+        let formatted: (Date) -> String = { $0.formatted(date: .abbreviated, time: .omitted) }
+        return switch (startDate, finishDate) {
+        case let (start?, finish?): "\(formatted(start)) – \(formatted(finish))"
+        case let (start?, nil):     "Started \(formatted(start))"
+        case let (nil, finish?):    "Finished \(formatted(finish))"
         case (nil, nil):            "No dates recorded"
         }
     }
