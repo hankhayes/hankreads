@@ -169,6 +169,69 @@ GET /works/<id>/editions.json        → every edition — this is the cover pic
   37 editions and the top hit was the Catalan one. Editions with **no** recorded
   language count as English; being wrong there only nudges order.
 
+## Obsidian notes (read-only)
+
+Reading notes live in an Obsidian vault in iCloud and are shown on a book's page
+when a `.md` file's name matches the book's title.
+
+**We cannot reach the vault by path.** Obsidian keeps its iCloud vaults in its
+own ubiquity container, and an app's iCloud storage is private to it — no
+entitlement opens someone else's. The only supported route is a document-picker
+grant: Settings → Obsidian → pick the vault folder, which mints a
+**security-scoped bookmark** persisted in `UserDefaults`.
+
+- **`BookmarkCreationOptions.withSecurityScope` is macOS-only** — it isn't in
+  the iOS SDK at all. On iOS a picker URL is *already* security-scoped and a
+  plain `bookmarkData()` preserves that; it just has to be wrapped in
+  `startAccessingSecurityScopedResource()` both when minting and when reading.
+- **The search is recursive**, since vaults are foldered. `.skipsHiddenFiles`
+  also skips `.obsidian/`.
+- **Titles are matched loosely on the second pass.** Obsidian can't put
+  `\ / : * ? " < > |` in a filename, so *Station Eleven: A Novel* is filed
+  without the colon. Exact case-insensitive match wins; the stripped-and-
+  collapsed comparison is the fallback.
+- **Read-only is a hard requirement, not a preference.** The vault is the
+  owner's real writing and losing any of it is unacceptable. Every call in
+  `ObsidianVault` is a read — `bookmarkData`, `startAccessingSecurityScopedResource`,
+  `FileManager.enumerator`, `String(contentsOf:)`. **A write anywhere in that
+  file is a bug.** The harness asserts it: it fingerprints every entry's mtime,
+  size and bytes (including `.obsidian/`), runs the full lookup path, and diffs.
+  - The picker hands back a **read-write** grant and iOS offers no way to ask
+    for a narrower one. The guarantee is that our code never writes, not that
+    the OS forbids it.
+  - **`startDownloadingUbiquitousItem` is deliberately not called**, even
+    though an un-materialised iCloud file reads as an error. The vault is
+    pinned *Keep Downloaded*, so the bytes are always local, and that call is
+    the one thing this type could do that acts on the vault instead of merely
+    looking at it. A missing note is a nil, never a repair attempt.
+  - `NSFileCoordinator` is also unused — its coordinated read blocks the
+    calling thread, which belongs to the cooperative pool.
+- **Most books have no note, and that's the normal case.** The Notes section is
+  absent unless a match is found; an unconfigured vault behaves identically.
+- **`Note` carries the file's URL, not just its text.** The reader titles
+  itself with `url.lastPathComponent` — the real filename, which is right even
+  when the title held a `:` Obsidian couldn't keep — and the Files button needs
+  the path.
+- **"Show in Files" opens `shareddocuments://<path>`.** That scheme is what
+  Files registers but Apple doesn't document it, so the `openURL` completion
+  handler is load-bearing: if a future iOS drops it, the button reports failure
+  and shows the path instead of doing nothing. The URL is built through
+  `URLComponents` so spaces in note names get percent-encoded.
+
+### Rendering
+
+**SwiftUI has no block-level Markdown view.** `Text(AttributedString(markdown:))`
+styles *inline* runs only, so headings and lists render as literal `#` and `-`.
+`MarkdownBlock` therefore parses blocks (front matter, headings, lists, tasks,
+quotes, fences, rules) and `MarkdownText` renders them, handing each block's
+text back to `AttributedString(markdown:)` for the inline pass. Obsidian's
+`[[wikilinks]]` and `![[embeds]]` aren't Markdown and are reduced to their
+display text — nothing here can follow a link to another note.
+
+`MarkdownBlock` is **a separate Foundation-only file on purpose**: `MarkdownText`
+can't compile outside iOS (`Color(.secondarySystemBackground)`), and the parser
+is the half worth checking headlessly.
+
 ## The sync protocol
 
 One endpoint does push and pull together.
@@ -267,6 +330,8 @@ never blocks the UI — the cache is already on screen.
 - `HankReads/Services/SyncClient.swift` — `/sync` + `/health`, and
   `ServerSettings` (host/port/token in `UserDefaults`).
 - `HankReads/Services/LocalCache.swift` — the on-device snapshot + outbox file.
+- `HankReads/Services/ObsidianVault.swift` — the picker grant, the bookmark, and
+  finding a note by title.
 - `HankReads/Store/LibraryStore.swift` — the single source of truth on the
   phone. All book/session actions live here.
 - `HankReads/Views/` — `RootView` (tab bar), `HomeView`, `SearchView`,
@@ -279,6 +344,25 @@ never blocks the UI — the cache is already on screen.
 
 ## Gotchas
 
+- **Home shows authors surname-first** (`Book.authorLineSurnameFirst`) so the
+  name you scan by survives truncation — the given name is what gets cut.
+  **Splitting on the last space is wrong** and was tested against real names:
+  it turns *Ursula K. Le Guin* into "Guin, Ursula K. Le" and *Vincent van Gogh*
+  into "Gogh, Vincent van". Lowercase particles (`van`, `de`, `le`, `di`, …)
+  are absorbed into the surname, and suffixes (`Jr.`, `III`) ride with it.
+  Multiple authors join with a **semicolon**, since "Steinbeck, John, Ricketts,
+  Edward" reads as four people.
+
+- **"Already read" writes nothing until the finish sheet is saved.**
+  `alreadyReadSession(for:)` only *builds* a session; `finish` persists it
+  (`upsertSession` appends on a new id, and `finish` clears `wantToRead`
+  itself). That's what makes the sheet's ✕ a real cancel — there is nothing to
+  undo. It used to save immediately, which would have left a confirmed-looking
+  finished session behind whenever the sheet was dismissed.
+- **The finish sheet has no "Skip".** Skip *finished* the book without a
+  rating, which is what Save already does since the rating is optional — two
+  buttons that both completed the session, one of them looking like a way out.
+  The ✕ in `.cancellationAction` writes nothing at all.
 - **A `Button` inside a `NavigationLink` label never gets its own taps** — the
   link takes them. The Currently Reading card's "I'm finished" button is a
   **sibling** of the link, not nested inside it. This bites every time.
@@ -315,6 +399,16 @@ never blocks the UI — the cache is already on screen.
   therefore a static `magnifyingglass`, which needs no state change to be
   legible. Animating it at all would mean giving up `role: .search` for a
   hand-placed button — a bad trade for a 45° spin.
+- **The browsing tabs' `NavigationStack` paths live in `RootView`**, not inside
+  `HomeView` / `LibraryView`. Adding a book has to leave search *and* land on
+  the new book's page, which means pushing onto a stack the search tab doesn't
+  own. `openAddedBook` **assigns** the path rather than appending, so Back goes
+  to the shelf instead of to whatever detail page happened to be open before.
+- **Adding a book resets search explicitly.** Search is a tab, so its model and
+  its navigation path outlive closing it — without `model.reset()` and
+  `path.removeAll()` the next visit reopens on the old query, still sitting on
+  the edition picker. Reset happens *after* the tab switch: popping the picker
+  while it's on screen animates a pop the user watches on the way out.
 - **`SearchView` is tab content, not a presentation.** So
   `@Environment(\.dismiss)` is inert inside it; Cancel and a finished add both
   call an explicit `onClose`, which restores the previously selected tab.
@@ -374,7 +468,27 @@ TOKEN=$(hankreadsd --dir /tmp/scratch --token)
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8791/library
 ```
 
+```sh
+# Markdown parser + vault title matching (Foundation-only, no simulator)
+swiftc -swift-version 6 -o mdtest main.swift \
+  HankReads/Views/Components/MarkdownBlock.swift HankReads/Services/ObsidianVault.swift
+```
+
 **Verified:**
+- *Obsidian notes:* 50 checks. **Read-only proven, not assumed** — the vault is
+  fingerprinted (mtime + size + bytes, `.obsidian/` included), the full lookup
+  path runs against it through a scratch defaults suite and a real bookmark,
+  and nothing is added, removed, or altered. A book with no note yields nil
+  rather than an error; an unconfigured vault is inert. Parsing: front matter
+  skipped; headings h1–h6 with
+  `#tag` and `#######` correctly *not* headings; paragraphs keeping soft line
+  breaks; bullet, ordered, nested and task lists (`[ ]` / `[x]`, box stripped
+  from the text); blockquotes joined; fences verbatim including an unterminated
+  one; rule-vs-list disambiguation; CRLF not producing blank paragraphs; mixed
+  markers splitting lists; wiki links plain, aliased, embedded, and dangling.
+  Vault lookup against a scratch directory: nested two folders deep,
+  case-insensitive, colon-in-title matching the sanitized filename, non-`.md`
+  ignored, `.obsidian/` skipped.
 - *Open Library:* search; blurb in **both** shapes; blurb absent → nil, not a
   throw; **166 editions checked, zero `-1` sentinels leaked**; covers-first and
   English-first ordering invariants; page-count fallback to the work median;
@@ -406,6 +520,9 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8791/library
   split-button **dropdown menu**, all four sheets (finish / abandon / edit
   session / edit book), the **interactive `StarRating` drag**, pull-to-refresh,
   and the Library tab.
+- **The Obsidian folder picker.** The parser, the title matching, and the
+  read-only guarantee are covered headlessly, but choosing a vault needs a tap,
+  and the harness runs against a scratch folder rather than real iCloud.
 - **Running on a real device** — needs `DEVELOPMENT_TEAM`. The iOS **local
   network permission prompt** has therefore never been seen; it does not appear
   in the simulator.

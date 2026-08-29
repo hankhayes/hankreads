@@ -65,6 +65,62 @@ struct Book: Codable, Sendable, Identifiable, Hashable {
         authors.isEmpty ? "Unknown author" : authors.joined(separator: ", ")
     }
 
+    /// Surname first — "Steinbeck, John".
+    ///
+    /// Home shows authors this way so that the name you actually scan by is the
+    /// part that survives truncation; the given name is what gets cut.
+    ///
+    /// Multiple authors are separated by a **semicolon**, the bibliographic
+    /// convention, because "Steinbeck, John, Ricketts, Edward" reads as four
+    /// people.
+    var authorLineSurnameFirst: String {
+        guard !authors.isEmpty else { return "Unknown author" }
+        return authors.map(Book.surnameFirst).joined(separator: "; ")
+    }
+
+    /// Lowercase nobiliary particles, which belong to the surname: splitting on
+    /// the last space alone turns *Ursula K. Le Guin* into "Guin, Ursula K. Le"
+    /// and *Vincent van Gogh* into "Gogh, Vincent van".
+    private static let nameParticles: Set<String> = [
+        "van", "von", "de", "del", "della", "di", "da", "dos", "du",
+        "la", "le", "den", "der", "ten", "ter", "bin", "ibn", "al",
+    ]
+
+    /// Suffixes ride along with the surname rather than being mistaken for it.
+    private static let nameSuffixes: Set<String> = [
+        "jr", "sr", "ii", "iii", "iv", "phd", "md",
+    ]
+
+    /// "John Steinbeck" → "Steinbeck, John". Mononyms are returned untouched.
+    static func surnameFirst(_ name: String) -> String {
+        var parts = name.split(separator: " ").map(String.init)
+        guard parts.count > 1 else { return name }
+
+        func bare(_ token: String) -> String {
+            token.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".,"))
+        }
+
+        // "Martin Luther King Jr." → "King Jr., Martin Luther". Guarded on
+        // count so a two-token name can't be reduced to a bare suffix.
+        var suffix: String?
+        if parts.count > 2, let last = parts.last, nameSuffixes.contains(bare(last)) {
+            suffix = parts.removeLast()
+        }
+
+        var surname = [parts.removeLast()]
+        // Absorb particles leftward, but never the only remaining token —
+        // something has to be left as the given name.
+        while parts.count > 1, let candidate = parts.last, nameParticles.contains(bare(candidate)) {
+            surname.insert(parts.removeLast(), at: 0)
+        }
+
+        var family = surname.joined(separator: " ")
+        if let suffix { family += " \(suffix)" }
+
+        let given = parts.joined(separator: " ")
+        return given.isEmpty ? family : "\(family), \(given)"
+    }
+
     /// Just the year, when we can find one in the free-form date string.
     var publishedYear: String? {
         guard let publishedDate else { return nil }

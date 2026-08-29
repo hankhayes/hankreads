@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Where the phone is pointed at the mac mini, plus sync status.
 ///
@@ -6,6 +7,7 @@ import SwiftUI
 /// token on startup — that's what these three fields are for.
 struct SettingsView: View {
     @Environment(LibraryStore.self) private var store
+    @Environment(ObsidianVault.self) private var vault
     @Environment(\.dismiss) private var dismiss
 
     @State private var host = ""
@@ -13,6 +15,8 @@ struct SettingsView: View {
     @State private var token = ""
     @State private var healthResult: HealthResult?
     @State private var isChecking = false
+    @State private var choosingVault = false
+    @State private var vaultError: String?
 
     private enum HealthResult { case reachable, unreachable }
 
@@ -63,6 +67,31 @@ struct SettingsView: View {
                     .disabled(host.trimmed.isEmpty || isChecking)
                 }
 
+                Section {
+                    if vault.isConfigured {
+                        LabeledContent("Vault", value: vault.folderName ?? "—")
+                        Button("Choose a different folder…") { choosingVault = true }
+                        Button("Disconnect", role: .destructive) { vault.forget() }
+                    } else {
+                        Button("Choose vault folder…") { choosingVault = true }
+                    }
+
+                    if let vaultError {
+                        Text(vaultError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("Obsidian")
+                } footer: {
+                    // Says "pick the folder" rather than "enter the path"
+                    // because there is no path to enter: the vault lives in
+                    // Obsidian's private iCloud container, and picking it is
+                    // the only thing that grants us access.
+                    Text("Pick your vault folder to show reading notes on a book's page. "
+                         + "A note is matched when its filename is the book's title. Read-only.")
+                }
+
                 Section("Sync") {
                     LabeledContent("Library version", value: "\(store.snapshot.version)")
                     LabeledContent("Books", value: "\(store.snapshot.books.count)")
@@ -102,6 +131,19 @@ struct SettingsView: View {
                         save()
                         dismiss()
                     }
+                }
+            }
+            .fileImporter(isPresented: $choosingVault, allowedContentTypes: [.folder]) { result in
+                switch result {
+                case let .success(url):
+                    do {
+                        try vault.choose(url)
+                        vaultError = nil
+                    } catch {
+                        vaultError = error.localizedDescription
+                    }
+                case let .failure(error):
+                    vaultError = error.localizedDescription
                 }
             }
             .onAppear {

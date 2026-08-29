@@ -9,11 +9,13 @@ struct BookDetailsView: View {
     let bookID: UUID
 
     @Environment(LibraryStore.self) private var store
+    @Environment(ObsidianVault.self) private var vault
     @Environment(\.dismiss) private var dismiss
 
     @State private var editingSession: ReadingSession?
     @State private var editingBook = false
     @State private var confirmingDelete = false
+    @State private var note: ObsidianVault.Note?
 
     private var book: Book? { store.snapshot.book(id: bookID) }
     private var activeSession: ReadingSession? { store.snapshot.activeSession(for: bookID) }
@@ -84,10 +86,90 @@ struct BookDetailsView: View {
                     }
                 }
 
+                notesSection(for: book)
                 historySection
             }
             .padding()
         }
+        // Keyed on the title, which *is* the lookup key, and on the vault, so
+        // connecting one in Settings fills this in without a relaunch.
+        .task(id: [vault.folderName ?? "", book.title]) {
+            note = await vault.note(titled: book.title)
+        }
+    }
+
+    // MARK: - Notes
+
+    /// The matching note from the Obsidian vault, if there is one.
+    ///
+    /// **Silent when there's no match** — most books won't have a note, and an
+    /// empty "Notes" heading on every one of them is pure noise. A vault that
+    /// isn't configured yet behaves identically, since `note` stays nil.
+    @ViewBuilder
+    private func notesSection(for book: Book) -> some View {
+        if let note, !note.text.trimmed.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                // Baseline-aligned so the two sit on one line despite the size
+                // difference — centre alignment would leave the smaller text
+                // floating.
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Notes").font(.headline)
+                    Spacer(minLength: 8)
+                    if let folder = vault.folderName {
+                        Text("vault: \(folder)")
+                            .font(.system(.subheadline, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            // Truncate the head, not the tail: the folder name
+                            // is the part worth reading, and it's at the end.
+                            .truncationMode(.head)
+                    }
+                }
+
+                NavigationLink {
+                    BookNoteView(note: note)
+                } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "note.text")
+                            .foregroundStyle(.secondary)
+                        Text(notePreview(note.text))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(12)
+                    // See HomeView: the grouped colour is invisible here.
+                    .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    /// First line of real prose for the preview row.
+    ///
+    /// Runs the note through the same parser as the reader rather than
+    /// eyeballing lines, so YAML front matter and a leading heading — usually
+    /// just the title again — are skipped for free.
+    private func notePreview(_ note: String) -> String {
+        for block in MarkdownBlock.parse(note) {
+            switch block {
+            case let .paragraph(text):
+                return MarkdownBlock.resolvingWikiLinks(text)
+            case let .list(items, _) where !items.isEmpty:
+                return MarkdownBlock.resolvingWikiLinks(items[0].text)
+            case let .quote(text):
+                return MarkdownBlock.resolvingWikiLinks(text)
+            default:
+                continue
+            }
+        }
+        return "Open note"
     }
 
     private static let heroCoverWidth: CGFloat = 128

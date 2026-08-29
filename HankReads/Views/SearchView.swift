@@ -24,6 +24,21 @@ final class BookSearchModel {
     private var searchTask: Task<Void, Never>?
     private let client = OpenLibraryClient()
 
+    /// Back to a blank slate after a book is added.
+    ///
+    /// Search is a **tab**, not a sheet, so this model outlives closing it —
+    /// without an explicit reset the next visit reopens on the last query and
+    /// its stale results.
+    func reset() {
+        searchTask?.cancel()
+        searchTask = nil
+        query = ""
+        results = []
+        errorMessage = nil
+        hasSearched = false
+        isSearching = false
+    }
+
     private func scheduleSearch() {
         searchTask?.cancel()
 
@@ -69,18 +84,52 @@ final class BookSearchModel {
 /// Cancelling, and finishing an add, both call `onClose`, which switches the
 /// selection back to whichever tab you came from.
 struct SearchView: View {
-    /// Returns to the previous tab. Called by Cancel and after a book is added.
+    /// Returns to the previous tab. Called by Cancel.
     var onClose: () -> Void
+    /// Returns to the previous tab *and* opens the new book's details.
+    var onAdded: (UUID) -> Void
 
     @State private var model = BookSearchModel()
+    /// Held here rather than left implicit so adding a book can pop the edition
+    /// picker — the tab keeps this view alive, so an unmanaged stack would
+    /// still be sitting on the picker the next time search opens.
+    @State private var path: [OpenLibraryClient.WorkResult] = []
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 searchField
                 Divider()
-                resultsList
+
+                // The blank area below the field leaves search entirely — a tap
+                // or a downward swipe there reads as "I'm done", not "just hide
+                // the keyboard".
+                //
+                // It's a **layer behind** the results rather than a gesture on
+                // the whole stack: a gesture wrapping the list would compete
+                // with the rows' own taps, and one wrapping the field would
+                // fight the text cursor.
+                ZStack {
+                    Color(.systemBackground)
+                        .contentShape(.rect)
+                        .onTapGesture { leave() }
+                        .gesture(
+                            // `onEnded`, not `onChanged`: closing the screen is
+                            // too big an action to fire mid-drag off a stray
+                            // downward drift. The width check keeps a sloppy
+                            // horizontal swipe from counting.
+                            DragGesture(minimumDistance: 20)
+                                .onEnded { drag in
+                                    let down = drag.translation.height
+                                    if down > 40, abs(drag.translation.width) < down {
+                                        leave()
+                                    }
+                                }
+                        )
+
+                    resultsList
+                }
             }
             .navigationTitle("Add a Book")
             .navigationBarTitleDisplayMode(.inline)
@@ -90,17 +139,39 @@ struct SearchView: View {
                 }
             }
             .navigationDestination(for: OpenLibraryClient.WorkResult.self) { work in
-                EditionPickerView(work: work) { onClose() }
+                EditionPickerView(work: work) { bookID in
+                    // Leave first, then tear down: popping the picker while
+                    // it's still on screen would animate a pop the user sees
+                    // on the way out.
+                    onAdded(bookID)
+                    path.removeAll()
+                    model.reset()
+                }
             }
         }
         // Opaque, edge to edge: as a plain layer nothing else paints behind us.
         .background(Color(.systemBackground).ignoresSafeArea())
         .task {
+            // Only a blank field pulls the keyboard up. Coming back to a query
+            // you already typed, you're returning to *read the results* — the
+            // keyboard would cover them and have to be dismissed first.
+            guard model.query.isEmpty else { return }
+
             // A beat after the fade — focusing mid-transition is unreliable and
             // the keyboard sometimes never comes up.
             try? await Task.sleep(for: .milliseconds(300))
             fieldFocused = true
         }
+    }
+
+    /// Leaves search. Drops focus first so returning starts from a clean state
+    /// rather than an invisible field that still thinks it's first responder.
+    ///
+    /// Deliberately does **not** reset the query — leaving isn't finishing, and
+    /// coming back to what you typed is the point.
+    private func leave() {
+        fieldFocused = false
+        onClose()
     }
 
     private var searchField: some View {
@@ -150,6 +221,10 @@ struct SearchView: View {
                 }
             }
             .listStyle(.plain)
+            // The list covers the tap layer behind it, so dragging the results
+            // is what dismisses the keyboard here. `.interactively` lets the
+            // keyboard follow your finger and come back if you reverse.
+            .scrollDismissesKeyboard(.interactively)
             .overlay(alignment: .top) {
                 if model.isSearching {
                     ProgressView().padding(.top, 8)

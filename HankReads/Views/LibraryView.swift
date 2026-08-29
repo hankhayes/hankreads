@@ -6,6 +6,9 @@ import SwiftUI
 /// tab is useful in the meantime and there's something real to iterate on when
 /// we design it properly.
 struct LibraryView: View {
+    /// Owned by `RootView` so adding a book can push straight to its details.
+    @Binding var path: [UUID]
+
     @Environment(LibraryStore.self) private var store
     @State private var searchText = ""
 
@@ -21,29 +24,43 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
+        NavigationStack(path: $path) {
+            List {
                 if store.snapshot.books.isEmpty {
                     ContentUnavailableView(
                         "Nothing here yet",
                         systemImage: "books.vertical",
                         description: Text("Books you add will show up here.")
                     )
+                    .frame(maxWidth: .infinity, minHeight: 380)
+                    .listRowSeparator(.hidden)
+                } else if books.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                        .frame(maxWidth: .infinity, minHeight: 280)
+                        .listRowSeparator(.hidden)
                 } else {
-                    List(books) { book in
+                    ForEach(books) { book in
                         NavigationLink(value: book.id) {
                             LibraryRow(book: book, shelf: store.snapshot.shelf(for: book))
                         }
                     }
-                    .listStyle(.plain)
                 }
             }
+            .listStyle(.plain)
             .navigationTitle("Library")
+            // Matches Home: standard large title that collapses on scroll. See
+            // HomeView for why it comes from `.navigationTitle` rather than a
+            // `ToolbarItem`.
+            .toolbarTitleDisplayMode(.large)
+            // Back to the native field now that there's a navigation bar to put
+            // it in — `.searchable` renders *into* that bar, which is why this
+            // had to be a hand-built field while the bar was hidden.
             .searchable(text: $searchText, prompt: "Title or author")
             .navigationDestination(for: UUID.self) { BookDetailsView(bookID: $0) }
             .refreshable { await store.sync() }
         }
     }
+
 }
 
 private struct LibraryRow: View {

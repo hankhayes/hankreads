@@ -9,11 +9,24 @@ struct FinishSessionSheet: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
+    @State private var hasStart: Bool
+    @State private var start: Date
+    @State private var finish: Date
     @State private var rating: Double?
     @State private var review: String = ""
 
     init(session: ReadingSession) {
         self.session = session
+
+        // An active session already carries a start; one created by "Already
+        // read" has none, and the finish date it was just stamped with is today.
+        let finished = session.finishDate ?? Date()
+        _hasStart = State(initialValue: session.startDate != nil)
+        // Clamped so the two pickers' ranges below can never be inverted —
+        // an empty `start...finish` range traps at runtime.
+        _start = State(initialValue: min(session.startDate ?? finished, finished))
+        _finish = State(initialValue: finished)
+
         _rating = State(initialValue: session.rating)
         _review = State(initialValue: session.review ?? "")
     }
@@ -21,6 +34,30 @@ struct FinishSessionSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Toggle("Start date", isOn: $hasStart)
+                    if hasStart {
+                        DatePicker(
+                            "Started",
+                            selection: $start,
+                            in: ...finish,
+                            displayedComponents: .date
+                        )
+                    }
+                    DatePicker(
+                        "Finished",
+                        selection: $finish,
+                        in: hasStart ? start... : Date.distantPast...,
+                        displayedComponents: .date
+                    )
+                } header: {
+                    Text("Dates")
+                } footer: {
+                    if !hasStart {
+                        Text("Leave the start date off if you don't remember when you began.")
+                    }
+                }
+
                 Section("Rating") {
                     VStack(spacing: 10) {
                         StarRating(rating: $rating, interactive: true, size: 30, spacing: 8)
@@ -47,21 +84,38 @@ struct FinishSessionSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Skip") {
-                        // Skipping still completes the session — you finished
-                        // the book either way.
-                        store.finish(session)
+                    // A true cancel: nothing is written, so an in-progress book
+                    // stays in progress and "Already read" doesn't log anything.
+                    //
+                    // This replaced a "Skip" button that *did* finish the book,
+                    // only without a rating — which is what Save already does,
+                    // since the rating is optional. Two buttons that both
+                    // finished it, one looking like a way out, was the problem.
+                    Button {
                         dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
                     }
+                    .accessibilityLabel("Cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        store.finish(session, rating: rating, review: review)
-                        dismiss()
+                        save(rating: rating, review: review)
                     }
                 }
             }
         }
+    }
+
+    private func save(rating: Double?, review: String?) {
+        store.finish(
+            session,
+            startDate: hasStart ? start : nil,
+            finishDate: finish,
+            rating: rating,
+            review: review
+        )
+        dismiss()
     }
 }
 

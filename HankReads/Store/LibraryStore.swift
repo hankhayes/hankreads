@@ -135,9 +135,22 @@ final class LibraryStore {
 
     /// Completes the active session. Rating and review are both optional, and
     /// can be filled in (or changed) later by editing the session.
-    func finish(_ session: ReadingSession, rating: Double? = nil, review: String? = nil) {
+    /// Completes a session.
+    ///
+    /// The dates are **required arguments, not defaulted**: nil is a meaningful
+    /// value for `startDate` — a book marked "Already read" genuinely has no
+    /// start — so a default would quietly erase a real one instead of leaving
+    /// it alone.
+    func finish(
+        _ session: ReadingSession,
+        startDate: Date?,
+        finishDate: Date,
+        rating: Double? = nil,
+        review: String? = nil
+    ) {
         var updated = session
-        updated.finishDate = Date()
+        updated.startDate = startDate
+        updated.finishDate = finishDate
         updated.didNotFinish = false
         updated.rating = rating
         updated.review = review?.isEmpty == true ? nil : review
@@ -157,20 +170,17 @@ final class LibraryStore {
         clearWantToRead(session.bookID)
     }
 
-    /// "Already read": logs a completed session for a book finished at some
-    /// point in the past. `startDate` stays nil because we genuinely don't know
-    /// it — better an honest gap than an invented date. Returns the session so
-    /// the caller can immediately prompt for a rating.
-    @discardableResult
-    func markAlreadyRead(_ book: Book) -> ReadingSession {
-        let session = ReadingSession(
-            bookID: book.id, startDate: nil, finishDate: Date()
-        )
-        var updated = book
-        updated.wantToRead = false
-        mutate(.upsertBook(updated))
-        mutate(.upsertSession(session))
-        return session
+    /// Builds the session for "Already read" — a completed session for a book
+    /// finished at some point in the past. `startDate` stays nil because we
+    /// genuinely don't know it: better an honest gap than an invented date.
+    ///
+    /// **Deliberately writes nothing.** The caller opens the finish sheet with
+    /// this, and `finish` persists it — `upsertSession` appends when the id is
+    /// new, and `finish` already clears `wantToRead` itself. Saving here
+    /// instead would mean cancelling that sheet left behind a finished session
+    /// nobody confirmed, and an undo path to rip it back out.
+    func alreadyReadSession(for book: Book) -> ReadingSession {
+        ReadingSession(bookID: book.id, startDate: nil, finishDate: Date())
     }
 
     func update(_ session: ReadingSession) {

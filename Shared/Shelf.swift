@@ -19,7 +19,12 @@ enum Shelf: String, Codable, Sendable, CaseIterable, Hashable {
     }
 
     /// Home tab order, below the Currently Reading card.
-    static let sections: [Shelf] = [.finished, .wantToRead, .didNotFinish]
+    ///
+    /// **Did Not Finish is deliberately absent** — Home is for what you're
+    /// reading and what's next, not a standing reminder of what you gave up on.
+    /// Abandoned books are still reachable in the Library tab, which lists
+    /// everything with its shelf badge.
+    static let sections: [Shelf] = [.finished, .wantToRead]
 }
 
 extension LibrarySnapshot {

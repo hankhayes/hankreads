@@ -8,8 +8,9 @@ import SwiftUI
 /// covers" is a single request instead of guesswork.
 struct EditionPickerView: View {
     let work: OpenLibraryClient.WorkResult
-    /// Dismisses the whole search cover once the book is added.
-    var onFinished: () -> Void
+    /// Hands the new book's id back so search can close and the caller can open
+    /// its details.
+    var onFinished: (UUID) -> Void
 
     @Environment(LibraryStore.self) private var store
     @State private var editions: [OpenLibraryClient.Edition] = []
@@ -99,7 +100,7 @@ struct EditionPickerView: View {
             Button {
                 add()
             } label: {
-                Text("Add to Want to Read")
+                Text("Add to Library")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
             }
@@ -140,7 +141,7 @@ struct EditionPickerView: View {
             blurb: blurb
         )
         store.add(book)
-        onFinished()
+        onFinished(book.id)
     }
 }
 

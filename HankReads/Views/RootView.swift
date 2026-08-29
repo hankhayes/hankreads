@@ -29,21 +29,27 @@ struct RootView: View {
     /// Where to return to when search is dismissed or a book is added.
     @State private var lastBrowsedTab: TabItem = .home
 
+    /// The browsing tabs' navigation stacks live here, not inside the tabs,
+    /// because adding a book has to push its details onto whichever one we're
+    /// about to return to.
+    @State private var homePath: [UUID] = []
+    @State private var libraryPath: [UUID] = []
+
     enum TabItem: Hashable { case home, library, search }
 
     var body: some View {
         TabView(selection: tabSelection) {
             Tab("Home", systemImage: "house.fill", value: TabItem.home) {
-                HomeView()
+                HomeView(path: $homePath)
             }
 
             Tab("Library", systemImage: "books.vertical.fill", value: TabItem.library) {
-                LibraryView()
+                LibraryView(path: $libraryPath)
             }
 
             Tab("Search", systemImage: "magnifyingglass",
                 value: TabItem.search, role: .search) {
-                SearchView(onClose: closeSearch)
+                SearchView(onClose: closeSearch, onAdded: openAddedBook)
             }
         }
         .task {
@@ -54,6 +60,19 @@ struct RootView: View {
     }
 
     private func closeSearch() {
+        selection = lastBrowsedTab
+    }
+
+    /// Leaves search and lands on the new book's page.
+    ///
+    /// Assigns the path rather than appending: you arrive *at* the book you
+    /// just added, and Back goes to the shelf — not to whatever detail page you
+    /// happened to have open before searching.
+    private func openAddedBook(_ bookID: UUID) {
+        switch lastBrowsedTab {
+        case .library: libraryPath = [bookID]
+        default:       homePath = [bookID]
+        }
         selection = lastBrowsedTab
     }
 

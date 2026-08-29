@@ -124,9 +124,9 @@ struct BookActionButton: View {
             store.setWantToRead(book, true)
 
         case .alreadyRead:
-            // Log the completed session, then immediately offer to rate it —
-            // the same prompt as finishing a book normally.
-            finishing = store.markAlreadyRead(book)
+            // Nothing is written yet: the sheet's Save is what logs it, so
+            // closing the sheet leaves the book exactly as it was.
+            finishing = store.alreadyReadSession(for: book)
         }
     }
 }
