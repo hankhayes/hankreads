@@ -115,17 +115,56 @@ can't drift.
 
 ### Shelf precedence (read before changing it)
 
+**A book has a shelf *and*, independently, a place on the to-read list.** These
+are two questions, not one, and collapsing them was a bug: re-adding a finished
+book used to erase that you'd read it, which is the wrong half to lose.
+
+`shelf(for:)` — what the book **is**. The chip in Library, the section on Home.
+Derived purely from sessions; **`wantToRead` plays no part**:
+
 ```
-active session?        → Currently Reading   (you're reading it right now)
-else book.wantToRead?  → Want to Read        (explicit intent beats history)
+active session?                 → Currently Reading
 else latest session finished?   → Finished
 else latest session abandoned?  → Did Not Finish
-else                            → Want to Read
+else (no sessions at all)       → Want to Read
 ```
 
-`wantToRead` is an **explicit override**, not a derived state. It's what makes
-the spec's "a finished book → *Want to read*" dropdown work: without it, a book
-with a finished session could never move back to the to-read shelf.
+`isOnToReadList(_:)` — whether it's **queued**, which a finished or abandoned
+book can also be:
+
+```
+active session?  → false        (reading it beats intending to)
+else             → book.wantToRead || no sessions at all
+```
+
+The `|| no sessions` arm is load-bearing: deleting a book's only session leaves
+the flag already cleared (`startReading` cleared it), and that book still has to
+appear somewhere.
+
+So `books(on: .wantToRead)` is a **list, not a shelf** — it collects everything
+queued, and a re-added finished book appears there *and* under Finished. Every
+other section is exactly the books its shelf describes. Consequences to keep in
+mind when touching this:
+
+- The details hero's "Want to read + Added <date>" is the **never-opened** case
+  only. A re-added book falls through to its last session, which is the more
+  useful thing to see when deciding whether to start it again.
+- `BookActionButton` keys its menu on **both** — a queued book is never offered
+  "Want to read" again, whatever shelf it's on.
+
+The menu that falls out of the two:
+
+```
+Currently Reading      → "I'm finished"          + [Mark as "Did not finish"]
+queued, never opened   → "Start reading"         + [Already read]
+queued, has history    → "Start reading again"   + [Already read]
+Finished / DNF, unqueued → "Start reading again" + [Mark as "Want to Read"]
+```
+
+The rule behind it: **never offer a menu item that does nothing.** "Want to read"
+appears only where it actually moves the book. Note there is currently **no way
+back off** the to-read list except by starting the book — deliberate, but the one
+gap here if it ever needs closing.
 
 ## Open Library is the only metadata source
 
@@ -168,6 +207,27 @@ GET /works/<id>/editions.json        → every edition — this is the cover pic
   filter. Sorting by year alone surfaces translations first — Blood Meridian has
   37 editions and the top hit was the Catalan one. Editions with **no** recorded
   language count as English; being wrong there only nudges order.
+
+### Adding a book you already have
+
+Search keeps offering books that are already on the shelf, so the edition picker
+checks before it adds. Two different cases, deliberately treated differently:
+
+- **The same edition** → the button reads **"View in Library"** and opens the
+  book you already have, closing and resetting search on the way out. Two copies
+  of one edition is never what anyone means, so there's no way to do it.
+- **A different edition of the same work** → the button still reads "Add to
+  Library", but confirms first. Owning the paperback you read *and* the hardback
+  you keep is legitimate, so "Add Anyway" adds a genuinely separate book with its
+  own sessions; Cancel drops you back on the grid with your selection intact.
+
+`LibrarySnapshot.ownedEdition(key:isbn:)` decides the first case, matching on the
+edition key **or the ISBN** — Open Library files the same printing under two
+edition records often enough to matter, and an ISBN identifies one published
+edition by definition. Missing ids never match: a book added through the picker's
+load-error path has neither, and two unknowns aren't evidence.
+`books(inWork:)` decides the second, and returns nothing for a nil work key
+rather than matching every other book that also lacks one.
 
 ## Obsidian notes (read-only)
 
@@ -359,10 +419,19 @@ never blocks the UI — the cache is already on screen.
   itself). That's what makes the sheet's ✕ a real cancel — there is nothing to
   undo. It used to save immediately, which would have left a confirmed-looking
   finished session behind whenever the sheet was dismissed.
-- **The finish sheet has no "Skip".** Skip *finished* the book without a
-  rating, which is what Save already does since the rating is optional — two
-  buttons that both completed the session, one of them looking like a way out.
-  The ✕ in `.cancellationAction` writes nothing at all.
+- **Neither session sheet has a "Skip".** In the finish sheet, Skip *finished*
+  the book without a rating — which is what Save already does, since the rating
+  is optional. In the abandon sheet it *abandoned* the book with no reason —
+  which is what Save does with the field left blank. Both were a second way to
+  commit, wearing the clothes of a way out. Their `.cancellationAction` (a ✕ and
+  a "Cancel" respectively) now writes nothing at all, and neither sheet touches
+  the store before Save.
+- **Nothing has pull-to-refresh, on purpose.** Nothing edits the library
+  server-side — the mac mini only ever receives — so a refresh could only
+  return what's already on screen. Sync runs on launch (`RootView.task`), after
+  every local write (`mutate`), and from Settings' "Sync now", which is what
+  actually drains the outbox. `.refreshable` was removed from both Home and
+  Library; don't re-add it without a server that originates changes.
 - **A `Button` inside a `NavigationLink` label never gets its own taps** — the
   link takes them. The Currently Reading card's "I'm finished" button is a
   **sibling** of the link, not nested inside it. This bites every time.
@@ -529,6 +598,65 @@ swiftc -swift-version 6 -o mdtest main.swift \
 - `hankreadsd` running on the actual **mac mini**, and reaching it over
   **Tailscale** from cellular.
 
+## Open decision: CloudKit instead of the mac mini (raised 2026-08-29)
+
+Parked mid-discussion to get back to app work. Nothing has been built or
+changed; this is the state of the argument so it can be picked up cold.
+
+**The goal that drives it:** install the app and start using it with **no
+account**, and have the data follow you to a new phone. Explicitly *not* a
+goal: two devices in use at once. There will only ever be one writer.
+
+**What that reframes.** This isn't a sync problem, it's backup-and-restore,
+which is much smaller. CloudKit's private database authenticates against the
+iCloud account already on the device — no signup, no token, and the developer
+can't read it either.
+
+**`version: Int` is already dead code.** Traced it: the server bumps it
+(`LibraryFileStore.swift:47`), the phone sends it as `since:`
+(`LibraryStore.swift:65`), and Settings displays it (`SettingsView.swift:96`).
+**Nothing reads it to make a decision** — `SyncServer` never looks at `since`,
+and `sync()` adopts whatever snapshot comes back. The doc comment on it
+describes an intention that was never wired up. Under the design below it
+finally earns its keep as the "is the cloud copy newer than mine?" check, with
+the phone bumping it instead of the server.
+
+**Recommended shape — one record, not a sync engine.** A single record with a
+fixed ID in the private database, holding the whole snapshot as a `CKAsset` of
+the JSON we already encode. This is the decision `LibrarySnapshot` already
+made ("we always ship the whole thing rather than deltas") applied to CloudKit.
+`CKAsset` rather than a `Data` field because a `CKRecord` caps at 1 MB total
+while assets don't count toward it.
+
+- On change: apply locally, save, upload the snapshot.
+- On launch: fetch; if the cloud `version` is higher, adopt it.
+- New phone: local is empty, cloud has everything, adopt. That's the whole
+  restore story.
+- **The outbox collapses to a `needsUpload` flag** — uploading whole state
+  means there are no queued mutations to replay.
+
+**`CKSyncEngine` was considered and set aside.** It exists to reconcile
+concurrent writers and charges for it (delegate, persisted engine-state blob,
+per-record mapping). Revisit it only if "one device" stops being true.
+
+**Accepted trade:** conflicts would be whole-library, not per-record — a losing
+writer loses everything since the fork, not one book. Fine given one writer,
+but it's a choice, not an oversight.
+
+**Blockers and caveats:**
+- **Paid developer account is a hard gate.** The CloudKit entitlement doesn't
+  work on a free personal team, *including in the simulator*.
+- **"No account" has an asterisk.** No app account, but an iCloud account. A
+  device not signed in gets no cloud, so the app must keep working local-only
+  and heal when an account appears. That's a real code path.
+
+**The one open question:** does `hankreadsd` retire entirely, or stay on as a
+read-only mirror subscribing to the record and keeping a plain `library.json`
+on the mini? The mini is currently *only* transport and storage (508 lines: a
+token, `/health`, `/sync`, a JSON file) with no enrichment or backup logic, so
+CloudKit replaces it rather than joining it. The mirror's value is a
+greppable, non-Apple copy — an escape hatch, not a dependency.
+
 ## Roadmap (not yet built)
 
 - **The Library tab** — a placeholder by design ("we'll work on this later").
@@ -538,9 +666,16 @@ swiftc -swift-version 6 -o mdtest main.swift \
   plist with `KeepAlive`, the same approach `library` uses (deliberately *not*
   `SMAppService`, which wants a stable signature). Then **Workshop can track it**:
   it already has the three-signal probe pattern, and `/health` is unauthenticated
-  precisely so it can.
+  precisely so it can. **Hold off** — the CloudKit decision above may retire
+  the daemon outright, and this is wasted work if it does.
+- **Getting a book back *off* the to-read list** — deferred 2026-08-29, and the
+  known gap in the shelf model above. `setWantToRead(book, false)` already does
+  the work; what's missing is a menu item for it, and the wording is the actual
+  decision ("Remove from Want to Read"? something else?). Today the only way off
+  the list is to start the book.
 - **Reading progress** — a current-page field on the active session, which is
   the most obvious thing the spec leaves out.
 - **Barcode scanning** to add a book by pointing the camera at its ISBN.
 - **Backup** — `library.json` is trivially copyable; nothing does it on a
-  schedule yet.
+  schedule yet. Largely answered by the CloudKit decision above, whichever way
+  the mirror question lands.

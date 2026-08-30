@@ -8,8 +8,8 @@ import SwiftUI
 /// covers" is a single request instead of guesswork.
 struct EditionPickerView: View {
     let work: OpenLibraryClient.WorkResult
-    /// Hands the new book's id back so search can close and the caller can open
-    /// its details.
+    /// Hands back the id of the book to open — the one just added, or the one
+    /// already on the shelf — so search can close and reset behind us.
     var onFinished: (UUID) -> Void
 
     @Environment(LibraryStore.self) private var store
@@ -18,9 +18,22 @@ struct EditionPickerView: View {
     @State private var selection: OpenLibraryClient.Edition?
     @State private var isLoading = true
     @State private var loadError: String?
+    @State private var confirmingSecondEdition = false
 
     private let client = OpenLibraryClient()
     private let columns = [GridItem(.adaptive(minimum: 92), spacing: 16)]
+
+    /// Set when the selected edition is already on the shelf — the case where
+    /// adding would leave two copies of the same thing.
+    private var owned: Book? {
+        store.snapshot.ownedEdition(key: selection?.key, isbn: selection?.isbn)
+    }
+
+    /// Other editions of this work you already have. Only consulted when
+    /// `owned` is nil, so it never counts the selected edition against itself.
+    private var otherOwnedEditions: [Book] {
+        store.snapshot.books(inWork: work.key)
+    }
 
     var body: some View {
         ScrollView {
@@ -54,6 +67,14 @@ struct EditionPickerView: View {
         .navigationTitle("Choose an Edition")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        // Cancelling just dismisses, which leaves you on the grid with your
+        // selection intact — the way back to picking a different edition.
+        .alert("Already in your library", isPresented: $confirmingSecondEdition) {
+            Button("Cancel", role: .cancel) { }
+            Button("Add Anyway") { add() }
+        } message: {
+            Text("You already have a different edition of \(work.title). Adding this one keeps both, tracked separately.")
+        }
     }
 
     private var header: some View {
@@ -88,19 +109,26 @@ struct EditionPickerView: View {
     }
 
     /// Pinned above the home indicator so adding never requires scrolling back.
+    ///
+    /// The button has two jobs, because the edition you tapped may be one you
+    /// already own: adding a duplicate of the *same* edition is never what
+    /// anyone means, so that case turns into a way to go read it instead.
     private var addBar: some View {
         VStack(spacing: 8) {
-            if let selection {
-                Text(selection.subtitle.isEmpty ? "Selected edition" : selection.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+            caption
 
             Button {
-                add()
+                if let owned {
+                    onFinished(owned.id)
+                } else if !otherOwnedEditions.isEmpty {
+                    // A second edition is allowed, just rarely intended —
+                    // confirm rather than block.
+                    confirmingSecondEdition = true
+                } else {
+                    add()
+                }
             } label: {
-                Text("Add to Library")
+                Text(owned == nil ? "Add to Library" : "View in Library")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
             }
@@ -110,6 +138,20 @@ struct EditionPickerView: View {
         }
         .padding()
         .background(.bar)
+    }
+
+    @ViewBuilder
+    private var caption: some View {
+        if owned != nil {
+            Label("This edition is already on your shelf", systemImage: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if let selection {
+            Text(selection.subtitle.isEmpty ? "Selected edition" : selection.subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
     }
 
     private func load() async {

@@ -27,8 +27,12 @@ struct Book: Codable, Sendable, Identifiable, Hashable {
     var dateAdded: Date
 
     /// Explicit "I intend to read this" flag. Set on add, cleared when a
-    /// session starts, and settable again later ("Read again" → "Want to read").
-    /// It *overrides* the derived shelf — see `Shelf`.
+    /// session starts, and settable again later (the dropdown's "Want to read"
+    /// on a finished book).
+    ///
+    /// It does **not** override the derived shelf: a finished book you want to
+    /// read again is still finished. It puts the book on the to-read *list*
+    /// alongside its shelf — see `isOnToReadList`.
     var wantToRead: Bool
 
     init(

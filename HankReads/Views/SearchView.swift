@@ -24,7 +24,7 @@ final class BookSearchModel {
     private var searchTask: Task<Void, Never>?
     private let client = OpenLibraryClient()
 
-    /// Back to a blank slate after a book is added.
+    /// Back to a blank slate — after a book is added, and on Cancel.
     ///
     /// Search is a **tab**, not a sheet, so this model outlives closing it —
     /// without an explicit reset the next visit reopens on the last query and
@@ -135,7 +135,7 @@ struct SearchView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") { onClose() }
+                    Button("Cancel") { cancel() }
                 }
             }
             .navigationDestination(for: OpenLibraryClient.WorkResult.self) { work in
@@ -164,11 +164,27 @@ struct SearchView: View {
         }
     }
 
+    /// Cancel: abandons the search outright, so the next visit opens blank with
+    /// the keyboard up rather than on a query you already walked away from.
+    ///
+    /// The opposite of `leave()` below, and the distinction is the point —
+    /// Cancel is an explicit "forget this", where dismissing by tapping past
+    /// the results is just stepping out.
+    private func cancel() {
+        fieldFocused = false
+        model.reset()
+        // Nothing can be pushed while this button is on screen — the edition
+        // picker brings its own bar — but the stack is ours to own, so leave it
+        // empty rather than assume.
+        path.removeAll()
+        onClose()
+    }
+
     /// Leaves search. Drops focus first so returning starts from a clean state
     /// rather than an invisible field that still thinks it's first responder.
     ///
     /// Deliberately does **not** reset the query — leaving isn't finishing, and
-    /// coming back to what you typed is the point.
+    /// coming back to what you typed is the point. Cancel is the way to clear.
     private func leave() {
         fieldFocused = false
         onClose()

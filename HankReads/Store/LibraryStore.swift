@@ -114,7 +114,7 @@ final class LibraryStore {
     }
 
     /// Explicitly shelve as "want to read". Used by the dropdown, including the
-    /// "Read again → Want to read" case on an already-finished book.
+    /// "Want to read" case on an already-finished book.
     func setWantToRead(_ book: Book, _ value: Bool) {
         var updated = book
         updated.wantToRead = value

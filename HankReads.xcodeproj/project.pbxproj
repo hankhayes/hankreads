@@ -60,7 +60,7 @@
 		78168E5FBDBCA6199228F199 /* ObsidianVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObsidianVault.swift; sourceTree = "<group>"; };
 		788AAD0547A29EE845CAC150 /* BookCover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookCover.swift; sourceTree = "<group>"; };
 		7EE3C33A8088C0FBE0FA0D9A /* BookNoteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookNoteView.swift; sourceTree = "<group>"; };
-		8808076D98E038685F171BA7 /* hankreadsd */ = {isa = PBXFileReference; includeInIndex = 0; path = hankreadsd; sourceTree = BUILT_PRODUCTS_DIR; };
+		8808076D98E038685F171BA7 /* hankreadsd */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = text; path = hankreadsd; sourceTree = BUILT_PRODUCTS_DIR; };
 		88A9B75F674CB60447E7866E /* LibrarySnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySnapshot.swift; sourceTree = "<group>"; };
 		934323C1A0C33724A7CBF75A /* SessionSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionSheets.swift; sourceTree = "<group>"; };
 		98CDAEBB9E36C51801F80D5E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -75,7 +75,7 @@
 		D0595B13A7C3897F2BA18371 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		D5AA79F70DB92AC14F1CCCC0 /* LocalCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCache.swift; sourceTree = "<group>"; };
 		E23D7619887D092BC2BABE34 /* SyncServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncServer.swift; sourceTree = "<group>"; };
-		EC0939F0F7755016858F50CE /* HankReads.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HankReads.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EC0939F0F7755016858F50CE /* HankReads.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HankReads.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		ED649E1625F4EF0BE3A0B796 /* EditionPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditionPickerView.swift; sourceTree = "<group>"; };
 		F00847D8B315C34CC7FAD1FF /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		FF4E85C991AB660EE1C3BC75 /* ExpandableText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpandableText.swift; sourceTree = "<group>"; };
@@ -343,6 +343,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 9NA6KM924Z;
 				INFOPLIST_FILE = HankReads/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -361,6 +362,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 9NA6KM924Z;
 				INFOPLIST_FILE = HankReads/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

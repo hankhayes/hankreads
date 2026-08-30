@@ -43,7 +43,7 @@ struct BookDetailsView: View {
                         Button(role: .destructive) {
                             confirmingDelete = true
                         } label: {
-                            Label("Delete book", systemImage: "trash")
+                            Label("Remove from Library", systemImage: "trash")
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -55,19 +55,28 @@ struct BookDetailsView: View {
         .sheet(isPresented: $editingBook) {
             if let book { BookEditorSheet(book: book) }
         }
-        .confirmationDialog(
-            "Delete this book?",
-            isPresented: $confirmingDelete,
-            titleVisibility: .visible
-        ) {
-            Button("Delete", role: .destructive) {
+        // An `alert`, not a `confirmationDialog`: centred on screen rather than
+        // slid up from the bottom edge, matching the edition picker's
+        // duplicate warning. Losing a rating and a review deserves to land in
+        // front of you, not at the far end of the screen from the menu that
+        // raised it.
+        //
+        // An alert supplies no Cancel of its own, unlike a confirmation dialog
+        // — see SessionSheets for the same trap.
+        .alert("Remove from Library?", isPresented: $confirmingDelete) {
+            Button("Cancel", role: .cancel) { }
+            Button("Remove", role: .destructive) {
                 if let book {
+                    // Cascades: `deleteBook` drops the book *and* every session
+                    // on it, so the ratings and reviews warned about here go
+                    // with it, locally and on the server. The Obsidian note is
+                    // never touched — that vault is read-only, always.
                     store.delete(book)
                     dismiss()
                 }
             }
         } message: {
-            Text("Its reading sessions will be deleted too. This can't be undone.")
+            Text("Any recorded readings and ratings for this book will be lost.")
         }
     }
 
@@ -196,22 +205,7 @@ struct BookDetailsView: View {
                 // bottom edge, however tall the title runs.
                 Spacer(minLength: 10)
 
-                if let session = currentOrLatestSession {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(session.statusLine)
-                            .font(.caption.weight(.medium))
-                        Text(session.dateLine)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        if session.rating != nil {
-                            // Read-only: rating is edited through the session.
-                            // +2 on top of the stack's 3pt spacing — the stars
-                            // otherwise crowd the date line.
-                            StarRating(rating: .constant(session.rating), size: 11, spacing: 2)
-                                .padding(.top, 2)
-                        }
-                    }
-                }
+                statusBlock(for: book)
 
                 BookActionButton(bookID: bookID)
             }
@@ -223,6 +217,49 @@ struct BookDetailsView: View {
             )
 
             Spacer(minLength: 0)
+        }
+    }
+
+    /// Where the book stands, in the two lines above the action button.
+    ///
+    /// Keyed on the **shelf**, like `BookActionButton`'s menu, so a to-read book
+    /// says so rather than showing nothing — which is what it did when this only
+    /// ever summarised a session. A book with no sessions had no status line at
+    /// all, leaving a gap where every other shelf has one.
+    ///
+    /// The `.wantToRead` branch is therefore the **never-opened** case only.
+    /// A finished or abandoned book put *back* on the to-read list keeps its own
+    /// shelf (see `shelf(for:)`), so it falls through and reports its last
+    /// session — what you thought of it last time is the more useful fact when
+    /// you're deciding whether to start it again.
+    @ViewBuilder
+    private func statusBlock(for book: Book) -> some View {
+        if store.snapshot.shelf(for: book) == .wantToRead {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Want to read")
+                    .font(.caption.weight(.medium))
+                // "Added", matching `dateLine`'s "Started …" / "Finished …"
+                // phrasing — the same shape of fact for a book that has no
+                // reading dates yet.
+                Text("Added \(book.dateAdded.formatted(date: .abbreviated, time: .omitted))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        } else if let session = currentOrLatestSession {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(session.statusLine)
+                    .font(.caption.weight(.medium))
+                Text(session.dateLine)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if session.rating != nil {
+                    // Read-only: rating is edited through the session.
+                    // +2 on top of the stack's 3pt spacing — the stars
+                    // otherwise crowd the date line.
+                    StarRating(rating: .constant(session.rating), size: 11, spacing: 2)
+                        .padding(.top, 2)
+                }
+            }
         }
     }
 

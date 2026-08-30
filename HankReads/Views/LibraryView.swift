@@ -56,8 +56,8 @@ struct LibraryView: View {
             // it in — `.searchable` renders *into* that bar, which is why this
             // had to be a hand-built field while the bar was hidden.
             .searchable(text: $searchText, prompt: "Title or author")
+            // No `.refreshable`, same as Home — see HomeView for why.
             .navigationDestination(for: UUID.self) { BookDetailsView(bookID: $0) }
-            .refreshable { await store.sync() }
         }
     }
 

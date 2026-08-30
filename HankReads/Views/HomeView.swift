@@ -45,10 +45,13 @@ struct HomeView: View {
             .navigationDestination(for: UUID.self) { bookID in
                 BookDetailsView(bookID: bookID)
             }
+            // No `.refreshable`: nothing edits the library server-side, so a
+            // pull-to-refresh could only ever return what's already on screen.
+            // Sync still runs on launch, after every local write, and from
+            // Settings' "Sync now" — which is what actually drains the outbox.
             .sheet(isPresented: $showingSettings) {
                 SettingsView()
             }
-            .refreshable { await store.sync() }
         }
     }
 
@@ -61,6 +64,21 @@ struct HomeView: View {
             VStack(spacing: 12) {
                 ForEach(reading) { book in
                     CurrentlyReadingCard(book: book)
+                        // Makes the *whole* card open the book, including the
+                        // padding and the space beside the action button, which
+                        // the links inside the card can't reach.
+                        //
+                        // The tap lives out here rather than in the card because
+                        // this view owns `path`. It can't be a `NavigationLink`
+                        // wrapping the card: the action button inside would stop
+                        // receiving its own taps.
+                        //
+                        // Nested controls still win — a tap resolves to the
+                        // deepest view under it, so the cover, the title, the
+                        // "I'm finished" button and its menu all take their own
+                        // taps and this never fires for them.
+                        .contentShape(.rect(cornerRadius: 16))
+                        .onTapGesture { path.append(book.id) }
                 }
             }
             .padding(.horizontal)
@@ -96,6 +114,11 @@ private struct CurrentlyReadingCard: View {
         // label never receives its own taps — the link takes them — so the
         // action button has to sit outside any link, which means the link can't
         // enclose the column it lives in.
+        //
+        // They stay even though HomeView makes the whole card tappable: the
+        // links are what VoiceOver reads as buttons, and a bare tap gesture
+        // carries no such trait. Combining the card into one element instead
+        // would swallow the action button along with it.
         HStack(alignment: .top, spacing: 16) {
             NavigationLink(value: book.id) {
                 BookCover(book: book, width: Self.coverWidth)

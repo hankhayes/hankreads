@@ -120,6 +120,12 @@ struct FinishSessionSheet: View {
 }
 
 /// Prompt shown when a book is abandoned. Records no finish date, by design.
+///
+/// Nothing is written until Save. This used to offer "Skip", which abandoned
+/// the book anyway and only left the reason blank — the same trap
+/// `FinishSessionSheet` had, where the button that looked like a way out was
+/// really a second way to commit. Cancel is a true cancel: the book stays
+/// exactly as it was, still being read.
 struct AbandonSessionSheet: View {
     let session: ReadingSession
 
@@ -149,10 +155,7 @@ struct AbandonSessionSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Skip") {
-                        store.abandon(session)
-                        dismiss()
-                    }
+                    Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {

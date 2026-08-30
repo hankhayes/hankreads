@@ -32,7 +32,11 @@ struct BookActionButton: View {
 
     var body: some View {
         if let book {
-            let action = Action(hasActive: activeSession != nil, hasHistory: !sessions.isEmpty)
+            let action = Action(
+                shelf: store.snapshot.shelf(for: book),
+                hasHistory: !sessions.isEmpty,
+                onToReadList: store.snapshot.isOnToReadList(book)
+            )
 
             HStack(spacing: 6) {
                 Button {
@@ -77,34 +81,52 @@ struct BookActionButton: View {
     }
 
     /// The three states from the spec, and what each offers.
+    ///
+    /// Keyed on the shelf *and* on whether the book is queued to read, because
+    /// those are independent: a finished book can also be back on the to-read
+    /// list, and the menu must not offer to put it there a second time.
     private struct Action {
-        let hasActive: Bool
+        let shelf: Shelf
         let hasHistory: Bool
+        let onToReadList: Bool
 
         var primary: Option {
-            if hasActive { return .finished }
+            if shelf == .currentlyReading { return .finished }
             return hasHistory ? .readAgain : .startReading
         }
 
         var alternates: [Option] {
-            if hasActive { return [.stopReading] }
-            if hasHistory { return [.wantToRead] }
-            return [.wantToRead, .alreadyRead]
+            if shelf == .currentlyReading { return [.didNotFinish] }
+            // Already queued, so "Want to read" would be a button that does
+            // nothing. What's left to say is that you've read it — which the
+            // primary action, which starts a *new* session, doesn't cover.
+            if onToReadList { return [.alreadyRead] }
+            return [.wantToRead]
         }
     }
 
     private enum Option: Hashable {
         case startReading, finished, readAgain
-        case wantToRead, alreadyRead, stopReading
+        case wantToRead, alreadyRead, didNotFinish
 
         var label: String {
             switch self {
-            case .startReading: "Start reading"
-            case .finished:     "I'm finished"
-            case .readAgain:    "Read again"
-            case .wantToRead:   "Want to read"
-            case .alreadyRead:  "Already read"
-            case .stopReading:  "Stop reading"
+            case .startReading:  "Start reading"
+            case .finished:      "I'm finished"
+            // "Start reading again", not "Read again": it starts a session, the
+            // same as `.startReading` does, and shares its wording so the pair
+            // reads as one action with and without history behind it.
+            case .readAgain:     "Start reading again"
+            // Only ever offered on a book with a finished or abandoned session
+            // behind it — see `alternates` — so it can name the shelf outright
+            // without ever reading as "you want to read this", which is the
+            // wrong tense for a book you've already read.
+            case .wantToRead:    #"Mark as "Want to Read""#
+            case .alreadyRead:   "Already read"
+            // Names the shelf it lands on, rather than describing the act of
+            // putting it down — "Stop reading" read as a pause, which is not
+            // what this records.
+            case .didNotFinish:  #"Mark as "Did not finish""#
             }
         }
     }
@@ -117,7 +139,9 @@ struct BookActionButton: View {
         case .finished:
             if let active = activeSession { finishing = active }
 
-        case .stopReading:
+        case .didNotFinish:
+            // Opens the sheet and writes nothing — same contract as
+            // "Already read". Cancelling there leaves the book as it was.
             if let active = activeSession { abandoning = active }
 
         case .wantToRead:
