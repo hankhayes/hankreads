@@ -358,6 +358,24 @@ struct ShelfBadge: View {
     }
 }
 
+/// A `Label` with a chosen gap between glyph and text.
+///
+/// SwiftUI has no spacing knob for this — the four built-in styles choose which
+/// *parts* to show, not how far apart — so the only way to close the default gap
+/// is to lay the configuration out yourself. Worth a type rather than an ad-hoc
+/// `HStack` of `Image` and `Text`: a Label is a single accessibility element
+/// reading "13 days", where the loose pair is two.
+private struct TightLabel: LabelStyle {
+    let spacing: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: spacing) {
+            configuration.icon
+            configuration.title
+        }
+    }
+}
+
 private struct SessionCard: View {
     let session: ReadingSession
     var onEdit: () -> Void
@@ -376,9 +394,27 @@ private struct SessionCard: View {
                 }
             }
 
-            Text(session.dateLine)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            // The clock rides on the date line rather than up beside the status
+            // title: both are facts about *when*, and the title line already
+            // carries the rating on its right.
+            //
+            // Pushed to the trailing edge, where it sits under the stars above
+            // — the card then has one right-hand column of at-a-glance figures
+            // rather than two ragged ones.
+            HStack(spacing: 0) {
+                Text(session.dateLine)
+                if let duration = session.durationLine {
+                    // Never lets a long date line run into the clock.
+                    Spacer(minLength: 12)
+                    Label(duration, systemImage: "clock")
+                        // The glyph is the separator — at caption size a full-
+                        // size one outweighs the text it labels.
+                        .imageScale(.small)
+                        .labelStyle(TightLabel(spacing: 3))
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
 
             if let review = session.review, !review.isEmpty {
                 Text(review)
@@ -417,13 +453,47 @@ extension ReadingSession {
         return "Finished"
     }
 
+    /// **One** date, not a range — the date that matters for the state the
+    /// session is in. A finished read's start date is still in the editor, and
+    /// on the card the span is better said by `durationLine` than by making you
+    /// subtract two dates yourself.
     var dateLine: String {
         let formatted: (Date) -> String = { $0.formatted(date: .abbreviated, time: .omitted) }
-        return switch (startDate, finishDate) {
-        case let (start?, finish?): "\(formatted(start)) – \(formatted(finish))"
-        case let (start?, nil):     "Started \(formatted(start))"
-        case let (nil, finish?):    "Finished \(formatted(finish))"
-        case (nil, nil):            "No dates recorded"
+
+        if isActive {
+            // Reachable: the editor can clear a running session's start date.
+            guard let startDate else { return "No start date recorded" }
+            return "Started on \(formatted(startDate))"
         }
+
+        if didNotFinish {
+            // "Set aside", not "Stopped" or "Abandoned" — it's the gentlest of
+            // the three, and the one that leaves the door open, which is the
+            // point of keeping the book on the shelf at all.
+            if let finishDate { return "Set aside on \(formatted(finishDate))" }
+            // Abandoned before sessions carried an end date. The start is the
+            // only thing we know about it.
+            if let startDate { return "Started on \(formatted(startDate))" }
+            return "No dates recorded"
+        }
+
+        guard let finishDate else { return "No finish date recorded" }
+        return "Finished on \(formatted(finishDate))"
+    }
+
+    /// How long it took, or how long it's been — the figure beside the clock.
+    /// Nil wherever `elapsedDays` is, which is where the card simply shows no
+    /// clock rather than an empty one.
+    var durationLine: String? {
+        guard let elapsedDays else { return nil }
+        // A book you picked up today has been going no time at all, which
+        // "0 days" states awkwardly and this states plainly.
+        if isActive && elapsedDays == 0 { return "Started today" }
+        // Begun and finished inside one calendar day took a day to read, not
+        // zero, so a completed span floors at one. The cost is that a same-day
+        // read and an overnight one both report "1 day" — the right trade,
+        // since the alternative is a figure that reads as no time passing.
+        let days = max(elapsedDays, 1)
+        return days == 1 ? "1 day" : "\(days) days"
     }
 }

@@ -1,20 +1,21 @@
 import Foundation
 
-/// The entire library, and the wire format between phone and server.
+/// The entire library: the shape of the on-device cache and of every backup file.
 ///
-/// We always ship the **whole thing** rather than deltas. A lifetime of reading
-/// is a few thousand rows — well under a megabyte of JSON — so delta sync would
-/// be pure complexity for no gain.
+/// It's always the **whole thing**, never deltas. A lifetime of reading is a few
+/// thousand rows — well under a megabyte of JSON — so anything cleverer would be
+/// complexity for no gain. That was true when this was a sync wire format and
+/// it's what makes a backup a single readable file now.
+///
+/// **`version: Int` was removed on 2026-08-31** along with the server that
+/// bumped it. It never decided anything even then, and a backup is chosen by
+/// hand from a list rather than adopted by comparing numbers. Files written
+/// before that still carry the key; decoding ignores it.
 struct LibrarySnapshot: Codable, Sendable, Equatable {
-    /// Monotonic, bumped by the server on every accepted write. The phone uses
-    /// it only to tell "the server has something I don't" — it is never
-    /// computed client-side.
-    var version: Int
     var books: [Book]
     var sessions: [ReadingSession]
 
-    init(version: Int = 0, books: [Book] = [], sessions: [ReadingSession] = []) {
-        self.version = version
+    init(books: [Book] = [], sessions: [ReadingSession] = []) {
         self.books = books
         self.sessions = sessions
     }
@@ -22,10 +23,12 @@ struct LibrarySnapshot: Codable, Sendable, Equatable {
     static let empty = LibrarySnapshot()
 }
 
-/// A single change to the library. The phone queues these in an outbox while
-/// offline and replays them in order; the server applies them in the order
-/// received. One user on one device means genuine conflicts can't really
-/// happen, so last-write-wins is sufficient and honest.
+/// A single change to the library.
+///
+/// It survived the server's retirement because it was never really about the
+/// wire: `apply` is the one place library state changes, and routing every edit
+/// through a named case is what keeps `LibraryStore`'s actions honest about
+/// exactly what each one touches.
 enum Mutation: Sendable, Equatable {
     case upsertBook(Book)
     case deleteBook(UUID)
@@ -75,9 +78,7 @@ extension Mutation: Codable {
 
 extension LibrarySnapshot {
     /// Applies one mutation in place. The **single** place library state
-    /// changes — the server calls it on the canonical copy, and the phone calls
-    /// it on its cache for an immediate optimistic update. Both sides staying
-    /// on this one function is what keeps them agreeing.
+    /// changes.
     mutating func apply(_ mutation: Mutation) {
         switch mutation {
         case .upsertBook(let book):
@@ -109,26 +110,16 @@ extension LibrarySnapshot {
     }
 }
 
-/// `POST /sync` request body.
-struct SyncRequest: Codable, Sendable {
-    var since: Int
-    var mutations: [Mutation]
-
-    init(since: Int, mutations: [Mutation] = []) {
-        self.since = since
-        self.mutations = mutations
-    }
-}
-
-/// `POST /sync` response: always the full canonical library after the
-/// mutations were applied.
-struct SyncResponse: Codable, Sendable {
-    var snapshot: LibrarySnapshot
-}
-
+/// How the library is written to disk — the local cache, and every backup file.
+///
+/// Named for the sync protocol it was built for; kept under that name because
+/// **backups written before the server was retired must still decode**, and the
+/// settings here are exactly what makes that true.
 enum WireFormat {
-    /// Both ends must agree on date encoding or every sync silently corrupts
-    /// timestamps. ISO-8601 is the house format.
+    /// ISO-8601, which is the reason a backup taken a year ago still reads
+    /// correctly today. It carries whole seconds, so a round trip floors every
+    /// date — irrelevant for a log displayed to the day, but it does mean a
+    /// restore is second-accurate rather than exact.
     static func encoder() -> JSONEncoder {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .iso8601

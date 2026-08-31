@@ -1,102 +1,51 @@
 import Foundation
 import Observation
 
-/// The app's single source of truth on the phone.
+/// The app's single source of truth.
 ///
-/// Every mutation follows the same path: **apply locally → queue in the outbox
-/// → save → sync in the background.** The UI updates immediately and never
-/// waits on the network; the mac mini catches up when it can. That's what makes
-/// the app usable with no signal, which for a reading log is most of the time
-/// it matters.
+/// Every mutation follows the same path: **apply in memory → save.** The UI
+/// updates immediately and nothing waits on anything.
+///
+/// **This used to be the front half of a sync client** — apply locally, queue in
+/// an outbox, push to `hankreadsd` on the mac mini, adopt whatever came back.
+/// The server was retired on 2026-08-31 in favour of `LibraryBackup`, since a
+/// folder of backup files covers the one thing the daemon was really for:
+/// getting the library onto a new phone. What's left is what the app always did
+/// first and showed from anyway.
 @MainActor
 @Observable
 final class LibraryStore {
     private(set) var state: CachedState
-    private(set) var isSyncing = false
-    private(set) var lastSyncedAt: Date?
-    /// Surfaced in Settings. Never blocks the UI — a failed sync just means the
-    /// outbox stays put and we try again.
-    private(set) var syncError: String?
-
-    var settings: ServerSettings {
-        didSet {
-            guard settings != oldValue else { return }
-            settings.save()
-            Task { await sync() }
-        }
-    }
 
     private let cache: LocalCache
-    private let client: SyncClient
 
     var snapshot: LibrarySnapshot { state.snapshot }
-    var hasPendingWrites: Bool { !state.outbox.isEmpty }
 
-    init(cache: LocalCache = LocalCache(), client: SyncClient = SyncClient()) {
+    init(cache: LocalCache = LocalCache()) {
         self.cache = cache
-        self.client = client
         // Load before the first frame so the app opens on real content rather
         // than an empty state that fills in a moment later.
         self.state = cache.load()
-        self.settings = .load()
     }
 
-    // MARK: - Sync
-
-    /// Pushes queued writes and adopts the server's canonical library.
-    func sync() async {
-        guard settings.isConfigured, !isSyncing else { return }
-        isSyncing = true
-        defer { isSyncing = false }
-
-        // Loop until the outbox is actually empty. Several actions mutate more
-        // than once (starting a session writes the book *and* the session), and
-        // each `mutate` kicks off its own sync that the `isSyncing` guard drops
-        // — so without draining here, the second write would sit unsent until
-        // the next launch.
-        repeat {
-            // Snapshot what we're about to send. More writes can be queued
-            // while this request is in flight, and those must survive.
-            let sending = state.outbox
-
-            do {
-                let canonical = try await client.sync(
-                    mutations: sending,
-                    since: state.snapshot.version,
-                    settings: settings
-                )
-
-                // Drop exactly the mutations the server acknowledged — by
-                // count, not by clearing the outbox, which would silently
-                // discard anything queued mid-flight.
-                state.outbox.removeFirst(min(sending.count, state.outbox.count))
-
-                // Canonical server state, then replay whatever is still pending
-                // on top so the UI doesn't visibly regress those edits.
-                var merged = canonical
-                merged.apply(state.outbox)
-                state.snapshot = merged
-
-                cache.save(state)
-                lastSyncedAt = Date()
-                syncError = nil
-            } catch {
-                // Leave the outbox intact and try again later.
-                syncError = error.localizedDescription
-                return
-            }
-        } while !state.outbox.isEmpty
-        // Terminates: each pass removes everything it sent, so the loop only
-        // repeats when new writes arrived during the request.
+    /// Replaces the entire library with one read back from a backup file.
+    ///
+    /// **Not a merge.** A restore says "this is the library", so keeping any of
+    /// what was here would mean books the backup doesn't have surviving it.
+    func adopt(_ snapshot: LibrarySnapshot) {
+        state = CachedState(snapshot: snapshot)
+        cache.save(state)
     }
 
-    /// Applies a change locally and queues it. The only way library state
-    /// changes on the phone.
+    /// Applies a change and persists it. The only way library state changes.
+    ///
+    /// **Saving on every mutation, not on a timer or at background.** The file
+    /// is small and this is now the only copy on the device — a crash between an
+    /// edit and a deferred write would lose it outright, where before the server
+    /// had it.
     private func mutate(_ mutation: Mutation) {
         state.snapshot.apply(mutation)
-        state.outbox.append(mutation)
         cache.save(state)
-        Task { await sync() }
     }
 
     // MARK: - Books
@@ -113,8 +62,15 @@ final class LibraryStore {
         mutate(.deleteBook(book.id))
     }
 
-    /// Explicitly shelve as "want to read". Used by the dropdown, including the
-    /// "Want to read" case on an already-finished book.
+    /// Puts a book on the to-read list, or takes it off — the dropdown's
+    /// `Mark as "Want to Read"` and `Remove from "Want to read"`.
+    ///
+    /// Only the flag moves. The book's shelf is derived from its sessions, so
+    /// neither direction can change what the book *is*: a finished book you
+    /// unqueue is still finished, with its rating and review intact.
+    ///
+    /// Clearing the flag is a no-op for a book with no sessions — `isOnToReadList`
+    /// queues those regardless — which is why the menu doesn't offer it there.
     func setWantToRead(_ book: Book, _ value: Bool) {
         var updated = book
         updated.wantToRead = value
@@ -131,6 +87,23 @@ final class LibraryStore {
         updated.wantToRead = false
         mutate(.upsertBook(updated))
         mutate(.upsertSession(ReadingSession(bookID: book.id, startDate: Date())))
+    }
+
+    /// Undoes having started a book: drops the in-progress session and puts the
+    /// book back on the to-read list.
+    ///
+    /// **Deletes rather than abandons.** Abandoning records a judgement — "I
+    /// gave up on this" — and lands the book on Did Not Finish, which is a
+    /// different statement from "I hadn't really started yet". The only thing
+    /// lost is that session's start date; it carried nothing else.
+    ///
+    /// Earlier sessions are untouched, so a re-read you backed out of stays
+    /// finished *and* goes back on the list — the two facts are independent
+    /// (see `isOnToReadList`).
+    func moveBackToWantToRead(_ book: Book) {
+        guard let active = snapshot.activeSession(for: book.id) else { return }
+        mutate(.deleteSession(active.id))
+        setWantToRead(book, true)
     }
 
     /// Completes the active session. Rating and review are both optional, and
@@ -158,13 +131,23 @@ final class LibraryStore {
         clearWantToRead(session.bookID)
     }
 
-    /// Marks the active session abandoned. Per the spec this logs **no**
-    /// finish date — an abandoned book was never finished, and recording one
-    /// would make it read as completed everywhere else.
+    /// Marks the active session abandoned, dated today.
+    ///
+    /// The date is stamped rather than asked for — the abandon sheet has no
+    /// picker, unlike the finish sheet — because you're setting the book down
+    /// now. Editing the session afterwards can move it.
+    ///
+    /// This **used to store no finish date at all**, on the grounds that an
+    /// abandoned book was never finished. True, but it left the card unable to
+    /// say when you stopped. `isFinished` now carries that distinction instead,
+    /// so the date is free to mean what it says.
     func abandon(_ session: ReadingSession, reason: String? = nil) {
         var updated = session
         updated.didNotFinish = true
-        updated.finishDate = nil
+        // Keeps an existing date rather than resetting it, so re-saving an
+        // already-abandoned session from the editor doesn't quietly move it to
+        // today.
+        updated.finishDate = session.finishDate ?? Date()
         updated.didNotFinishReason = reason?.isEmpty == true ? nil : reason
         mutate(.upsertSession(updated))
         clearWantToRead(session.bookID)

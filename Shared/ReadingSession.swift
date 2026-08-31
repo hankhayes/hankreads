@@ -5,8 +5,17 @@ import Foundation
 ///
 /// The three terminal shapes:
 /// - **active**    — `finishDate == nil`, `didNotFinish == false`
-/// - **finished**  — `finishDate != nil` (rating/review optional)
-/// - **abandoned** — `didNotFinish == true`, and *no* `finishDate` (per spec)
+/// - **finished**  — `finishDate != nil`, `didNotFinish == false`
+/// - **abandoned** — `didNotFinish == true`, `finishDate` = when you set it down
+///
+/// An abandoned session **used to carry no `finishDate` at all**. It does now
+/// (2026-08-30): a book you gave up on still stopped on a particular day, and
+/// that day is what "Set aside on …" reports. The consequence is that
+/// `finishDate != nil` no longer means *completed* — see `isFinished`, and be
+/// careful writing any new check against the raw date.
+///
+/// Sessions abandoned before that change still have none, so every reader of
+/// `finishDate` has to tolerate its absence on a DNF.
 struct ReadingSession: Codable, Sendable, Identifiable, Hashable {
     var id: UUID
     var bookID: UUID
@@ -44,7 +53,32 @@ struct ReadingSession: Codable, Sendable, Identifiable, Hashable {
     }
 
     var isActive: Bool { finishDate == nil && !didNotFinish }
-    var isFinished: Bool { finishDate != nil }
+
+    /// **Completed**, not merely over. The `!didNotFinish` half is load-bearing:
+    /// an abandoned session carries an end date too, so the date alone would
+    /// file every book you gave up on under Finished.
+    var isFinished: Bool { finishDate != nil && !didNotFinish }
+
+    /// Calendar days the read spans — how long it took, or how long it's been
+    /// going. Nil when there's nothing honest to report: no start date (every
+    /// "Already read" session), or a session abandoned rather than read through,
+    /// where the span is time the book sat unread as much as anything.
+    var elapsedDays: Int? {
+        guard !didNotFinish, let startDate else { return nil }
+        guard let end = isActive ? Date() : finishDate else { return nil }
+        let calendar = Calendar.current
+        // Whole days between *calendar* days, not 24-hour periods: starting at
+        // 11pm and finishing at 1am the next night is two days of reading, and
+        // counting elapsed hours would call it one.
+        let days = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: startDate),
+            to: calendar.startOfDay(for: end)
+        ).day
+        // Dates are editable, so a finish before a start is reachable and would
+        // otherwise render as a negative span.
+        return days.map { max(0, $0) }
+    }
 
     /// Orders a book's sessions newest-first. A session with no dates at all
     /// (an "Already read" with the finish date cleared) sorts oldest.

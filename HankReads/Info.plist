@@ -29,22 +29,9 @@
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
 
-	<!-- The sync server is our own mac mini over plain HTTP on the LAN or a
-	     Tailscale address, so App Transport Security has to allow it.
-	     NSAllowsLocalNetworking alone is not enough: it covers RFC 1918 and
-	     link-local, but Tailscale hands out 100.64.0.0/10 (CGNAT) addresses
-	     and MagicDNS names, which ATS still treats as arbitrary. -->
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsArbitraryLoads</key>
-		<true/>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
-
-	<!-- iOS 14+ prompts before an app may touch the local network. Without
-	     this string the connection fails with no explanation. -->
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>HankReads syncs your library with your own server at home.</string>
+	<!-- No App Transport Security exception and no local-network permission.
+	     Both existed for the mac mini sync server, which was retired on
+	     2026-08-31; the only network traffic left is HTTPS to Open Library,
+	     which ATS allows by default. -->
 </dict>
 </plist>

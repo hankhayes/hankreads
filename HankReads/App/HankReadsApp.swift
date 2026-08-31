@@ -12,19 +12,53 @@ struct HankReadsApp: App {
     /// once and every book's page sees the same grant.
     @State private var vault = ObsidianVault()
 
+    /// Backup folder grant, held alongside the vault for the same reason: one
+    /// resolved bookmark for the whole app.
+    @State private var backup = LibraryBackup()
+
     @Environment(\.scenePhase) private var scenePhase
+
+    /// Sizes the shared URL cache before anything can make a request.
+    ///
+    /// The default `diskCapacity` isn't a number Apple commits to and has
+    /// historically been small enough to matter — a few hundred covers at
+    /// 40–80 KB each would evict each other. This is the store that
+    /// `CachedAsyncImage` relies on to show covers offline, so it's worth
+    /// stating a size rather than hoping.
+    ///
+    /// It lives in `Library/Caches`: excluded from device backups, and the
+    /// system is free to purge it under storage pressure. That's the right
+    /// trade — every byte in it is re-downloadable.
+    init() {
+        URLCache.shared = URLCache(
+            memoryCapacity: 16 * 1_024 * 1_024,
+            diskCapacity: 100 * 1_024 * 1_024
+        )
+    }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(store)
                 .environment(vault)
+                .environment(backup)
         }
         .onChange(of: scenePhase) { _, phase in
-            // Coming back to the app is the natural moment to pick up anything
-            // added elsewhere and to flush writes queued while offline.
-            if phase == .active {
-                Task { await store.sync() }
+            switch phase {
+            case .background:
+                // Leaving the app, rather than on a nightly schedule. iOS won't
+                // promise a background task runs on any particular night — it
+                // skips days when the app goes unused — whereas this fires every
+                // time you close it, so a backup is never more than one session
+                // stale. `backUp` writes nothing when nothing has changed, so
+                // most closes cost a hash and no file.
+                //
+                // `.background` and not `.inactive`: the latter also fires for
+                // the app switcher and notification shade.
+                Task { await backup.backUp(store.snapshot) }
+
+            default:
+                break
             }
         }
     }

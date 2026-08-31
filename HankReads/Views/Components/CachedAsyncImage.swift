@@ -57,7 +57,24 @@ struct CachedAsyncImage<Placeholder: View>: View {
                 return
             }
             do {
-                let (data, _) = try await URLSession.shared.data(from: url)
+                // **`.returnCacheDataElseLoad`, not the default policy.** A
+                // cover URL is an immutable asset keyed by id —
+                // `/b/id/8231856-L.jpg` will never return a different image —
+                // so freshness is a meaningless question to ask about it.
+                //
+                // Open Library sends `cache-control: public, max-age=10800`,
+                // which `URLSession` honours by revalidating after three hours.
+                // Offline that revalidation fails and this throws, so covers we
+                // *already have on disk* were being thrown away and the title
+                // card shown instead. The bytes were always there; the default
+                // policy just refused to use them.
+                //
+                // Note this changes only retrieval. Storage is governed by the
+                // response headers (`public` = storable) and retention by
+                // `URLCache`, so nothing accumulates without a ceiling.
+                var request = URLRequest(url: url)
+                request.cachePolicy = .returnCacheDataElseLoad
+                let (data, _) = try await URLSession.shared.data(for: request)
                 guard let loaded = UIImage(data: data) else { return }
                 ImageCache.shared.set(loaded, for: url)
                 if !Task.isCancelled { image = loaded }

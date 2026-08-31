@@ -14,16 +14,17 @@ only**, no Swift package dependencies, Swift 6, XcodeGen from `project.yml`.
 **One exception to house rules: this needs a real Apple Developer identity** —
 see Signing.
 
-Two targets:
+One target: **`HankReads`**, the iOS app. Portrait iPhone only.
 
-- **`HankReads`** (iOS app) — the whole UI. Portrait iPhone only.
-- **`hankreadsd`** (macOS command-line tool) — the sync server that holds the
-  canonical library. Runs on the **mac mini**; run it on the laptop while
-  developing.
+**The phone is the whole system.** The library lives in one JSON file in the
+app's own storage, every edit is saved immediately, and nothing waits on a
+network. Two optional document-picker grants hang off it: a **backup folder**
+(written to, see *Backup and restore*) and the **Obsidian vault** (read only,
+never written).
 
-**The mac mini is the source of truth; the phone keeps a full local cache.** The
-app renders from the cache on launch and syncs behind it, so it works with no
-signal and never opens on a spinner.
+There was a second target — `hankreadsd`, a sync server on the mac mini holding
+the canonical library. **Retired 2026-08-31**; see the Retired section below for
+what went and what deliberately stayed.
 
 ## Build & run
 
@@ -37,18 +38,14 @@ xcodegen generate
 xcodebuild -project HankReads.xcodeproj -scheme HankReads -configuration Debug \
   -destination 'id=<simulator-udid>' build
 
-# the server
-xcodebuild -project HankReads.xcodeproj -scheme hankreadsd -configuration Debug \
-  -destination 'platform=macOS' build
 ```
 
-**After adding/removing any file under `HankReads/`, `hankreadsd/`, or
-`Shared/`, re-run `xcodegen generate`** — sources are globbed at generation time.
+**After adding/removing any file under `HankReads/` or `Shared/`, re-run
+`xcodegen generate`** — sources are globbed at generation time.
 
-`./scripts/run-sim.sh [host port token]` does build → install → launch in one
-step. Passing the three server arguments points the app at a running daemon
-**without typing anything into Settings** (see the NSArgumentDomain note in
-Gotchas).
+`./scripts/run-sim.sh` does build → install → launch in one step. It used to
+take host/port/token to point the app at a daemon; there is nothing left to
+configure.
 
 `./scripts/desktop-shortcut.sh` creates **`~/Desktop/HankReads (Sim).app`**, a
 double-clickable launcher that rebuilds from source and runs in the simulator.
@@ -67,9 +64,10 @@ Two things in that launcher are load-bearing:
   status directly; on failure the launcher shows a dialog and opens
   `~/Library/Logs/HankReads-sim.log` in Console.
 
-Reinstalling preserves the simulator app's **data container**, so the server
-host/port/token typed into Settings survive rebuilds (but not `simctl uninstall`
-or erasing the device).
+Reinstalling preserves the simulator app's **data container**, so the library
+and both folder grants survive rebuilds (but not `simctl uninstall` or erasing
+the device). **That container is now the only copy of the library** — erase the
+device without a backup folder set and it is genuinely gone.
 
 - **Deployment target is iOS 26.0**, raised from 18.0 so Liquid Glass
   (`.buttonStyle(.glass)`) can be used directly instead of behind `if
@@ -98,8 +96,9 @@ to build for a real device. **Simulator builds need no team**, which is why
 
 ## The data model
 
-Three types in `Shared/`, compiled into **both** targets so the wire format
-can't drift.
+Three types in `Shared/`. Its own directory, still, though only one target
+compiles it now: it's the stored data model, and the app's services and views
+are not.
 
 - **`Book`** — always a *specific edition*, not an abstract work. Identity is
   our own `UUID`: plenty of books have no ISBN, so an external id can't be the
@@ -108,8 +107,16 @@ can't drift.
   them into `Date` invents precision that isn't there.
 - **`ReadingSession`** — one pass through a book. Three shapes:
   - **active** — no `finishDate`, `didNotFinish == false`
-  - **finished** — has `finishDate`; rating and review optional
-  - **abandoned** — `didNotFinish == true` and **no `finishDate`**
+  - **finished** — has `finishDate`, `didNotFinish == false`; rating/review optional
+  - **abandoned** — `didNotFinish == true`, `finishDate` = the day you set it down
+
+  **`finishDate != nil` does not mean finished** (changed 2026-08-30 — it used to).
+  An abandoned session carries an end date now, because a book you gave up on
+  still stopped on a particular day and the card has to be able to say when.
+  `isFinished` is `finishDate != nil && !didNotFinish`; test *that*, never the
+  date alone, or every DNF lands on the Finished shelf. Sessions abandoned
+  before the change have no end date at all, so every reader must tolerate its
+  absence on a DNF.
 - **`Shelf`** — **derived, never stored.** Computing it from sessions means the
   shelf can't drift out of sync with the history.
 
@@ -155,16 +162,77 @@ mind when touching this:
 The menu that falls out of the two:
 
 ```
-Currently Reading      → "I'm finished"          + [Mark as "Did not finish"]
+Currently Reading      → "I'm finished"          + [Mark as "Did not finish",
+                                                    Move back to "Want to read"]
 queued, never opened   → "Start reading"         + [Already read]
-queued, has history    → "Start reading again"   + [Already read]
-Finished / DNF, unqueued → "Start reading again" + [Mark as "Want to Read"]
+queued, has history    → "Start reading again"   + [Remove from "Want to read"]
+Finished / DNF, unqueued → "Start reading again" + [Mark as "Want to read"]
 ```
 
-The rule behind it: **never offer a menu item that does nothing.** "Want to read"
-appears only where it actually moves the book. Note there is currently **no way
-back off** the to-read list except by starting the book — deliberate, but the one
-gap here if it ever needs closing.
+**Menu labels are sentence case throughout, inside the quotes too.** A label
+naming a shelf writes it "Want to read", not "Want to Read" as `Shelf.title`
+does, so the dropdown deliberately doesn't match the chip and section header
+letter for letter — consistent labels were preferred over quoting another view's
+capitalisation.
+
+The rule behind it: **never offer a menu item that does nothing** — which is what
+gates the last two rows against each other. `Remove from "Want to read"` is just
+`setWantToRead(book, false)`, and clearing the flag on a book with **no sessions**
+changes nothing, because `isOnToReadList`'s `|| no sessions` arm re-queues it
+immediately. So it's offered only where there's history to fall back on; a
+never-opened book you don't want is a Remove from Library, not an unqueue.
+
+Neither direction touches sessions, so unqueueing a finished book leaves its
+shelf, rating and review exactly as they were — it only leaves the list.
+
+### Backing out of a book you started
+
+`moveBackToWantToRead(_:)` **deletes** the in-progress session and sets the flag.
+It does *not* abandon it — abandoning records a judgement ("I gave up") and files
+the book under Did Not Finish, which is a different claim from "I hadn't really
+started". The start date is the only thing lost, and an active session holds
+nothing else.
+
+Earlier sessions are untouched, so backing out of a *re-read* leaves the book
+finished and queued at once — the two-facts model above, doing its job. It's the
+one dropdown action with no confirmation and no sheet, because there's nothing to
+ask and nothing worth keeping.
+
+### How a session states its dates
+
+`statusLine` / `dateLine` / `durationLine` live in one extension at the foot of
+`BookDetailsView.swift`, shared by the hero block and the History cards so the
+two can't drift apart. One date per line, keyed on state:
+
+```
+active    → "Started on 12 Aug"      🕐 elapsed
+finished  → "Finished on 25 Aug"     🕐 elapsed
+abandoned → "Set aside on 20 Aug"    (no clock)
+```
+
+It used to print a `start – finish` range. One date reads faster, and the span
+it was really conveying is now said outright by the clock.
+
+`elapsedDays` counts **calendar days**, not 24-hour periods: 11pm to 1am the next
+night is two days of reading, and elapsed hours would call it one. It's nil, and
+the clock is simply absent, in three cases — no start date (every "Already read"),
+an abandoned session (the span is mostly time the book sat unread), and a
+still-running session with its start cleared. Zero days is never printed as such:
+a running book started today says "Started today", and a completed span floors at
+"1 day" — begun and finished inside one calendar day took a day to read, not
+none. That floor means a same-day read and an overnight one both report "1 day",
+which is accepted rather than overlooked.
+
+Only the History cards carry the clock. The details hero shows the same
+`dateLine` without it — it's `caption2` beside the cover with the stars below,
+and there's no room.
+
+On the card the clock is pushed to the **trailing edge**, landing under the star
+rating so the figures form one right-hand column. Its glyph-to-text gap comes
+from `TightLabel`, a local `LabelStyle`: SwiftUI's four built-in styles choose
+which parts of a `Label` to show, not how far apart, so closing the default gap
+means laying the configuration out by hand. Kept as a `Label` rather than a bare
+`HStack` because that stays one accessibility element reading "13 days".
 
 ## Open Library is the only metadata source
 
@@ -292,67 +360,146 @@ display text — nothing here can follow a link to another note.
 can't compile outside iOS (`Color(.secondarySystemBackground)`), and the parser
 is the half worth checking headlessly.
 
-## The sync protocol
+## Retired: the sync protocol and `hankreadsd` (2026-08-31)
 
-One endpoint does push and pull together.
+**There is no server.** The app is entirely local; the only network traffic left
+is HTTPS to Open Library. Deleted with the daemon: `SyncClient`, `ServerSettings`,
+the outbox and `sync()` loop, `SyncRequest`/`SyncResponse`,
+`LibrarySnapshot.version`, the bearer token, the Settings server section, the
+`NSLocalNetworkUsageDescription` and `NSAllowsArbitraryLoads` entries in
+`Info.plist`, `run-sim.sh`'s host/port/token arguments, and the `hankreadsd`
+target in `project.yml`. Tailscale is no longer involved in anything.
 
-```
-GET  /health                                   → 200 {"ok":true}   (no auth)
-GET  /library    Authorization: Bearer <token> → 200 {snapshot}    (read-only)
-POST /sync       Authorization: Bearer <token> → 200 {snapshot}
-       body: {"since": <int>, "mutations": [ … ]}
-```
+**Why:** the daemon's real job was getting the library onto a new phone, and
+*Backup and restore* does that with no infrastructure. What it cost to keep was
+a LaunchAgent, a token, a local-network permission, an ATS exception, and 508
+lines that were only ever transport.
 
-`/sync` applies whatever mutations the phone brought and answers with the
-**full canonical library**. An empty `mutations` array is therefore a plain
-fetch. We always ship the whole library rather than deltas — a lifetime of
-reading is well under a megabyte of JSON, so delta sync is complexity for no gain.
+**What survived, and why it isn't vestigial:**
 
-- **`version`** is monotonic and bumped **only by the server**, and **only when
-  mutations are actually applied**, so a client can't fabricate one and a pure
-  fetch doesn't advance it.
-- **`Mutation` has hand-written `Codable`.** The synthesized encoding for an
-  enum with payloads is `{"upsertBook":{"_0":{…}}}`, which is miserable to read
-  in a log or poke with curl. The wire form is a flat
-  `{"kind":"upsertBook","book":{…}}`.
-- **`LibrarySnapshot.apply` is the single place library state changes** — the
-  server calls it on the canonical copy, the phone calls it on its cache for an
-  optimistic update. Both sides sharing it is what keeps them agreeing.
+- **`Mutation` and `LibrarySnapshot.apply`.** These were never really about the
+  wire. `apply` is the single place library state changes, and routing every
+  edit through a named case keeps `LibraryStore`'s actions honest about exactly
+  what each one touches.
+- **`Mutation`'s hand-written `Codable`.** The synthesized form for an enum with
+  payloads is `{"upsertBook":{"_0":{…}}}`. Nothing decodes a bare `Mutation` any
+  more, but the flat `{"kind":"upsertBook","book":{…}}` is what makes an old
+  cache file readable, which is what the migration below turns on.
+- **`WireFormat`.** Named for the protocol, kept for backups: its ISO-8601 dates
+  are why a backup written a year ago still decodes.
 
-### The outbox, and why `sync()` loops
+### The migration, which is quieter than it looks
 
-Every phone-side write goes **apply locally → queue in the outbox → save →
-sync**. Two details are load-bearing and easy to break:
+**Removing `version` and `outbox` could have eaten the library.** The cache file
+on every existing install is `{"snapshot": {"version": N, …}, "outbox": [ … ]}`.
+If those shapes stopped decoding, `load()` would return empty on the first
+launch after the update — and there's no longer a server to re-fetch from.
 
-1. **Acknowledged mutations are removed by count**, not by clearing the outbox.
-   Writes can be queued *while a request is in flight*; clearing would silently
-   discard them.
-2. **`sync()` drains in a `repeat` loop.** Several actions mutate more than once
-   — `startReading` writes the book *and* the session — and each `mutate` kicks
-   off a sync that the `isSyncing` guard drops. Without the loop the second
-   write sits unsent until the next launch. It terminates because each pass
-   removes everything it sent, so it only repeats when new writes arrived
-   during the request. **Recursing instead of looping does not work**: the
-   `defer { isSyncing = false }` hasn't run yet, so the nested call hits the
-   guard and returns immediately.
+Two things make it safe, and both are deliberate:
 
-A failed sync leaves the outbox intact and surfaces the error in Settings. It
-never blocks the UI — the cache is already on screen.
+- **`CachedState` is still a one-field wrapper.** It looks pointless. It keeps
+  the file's outer shape as `{"snapshot": …}`, so `outbox` is merely an unknown
+  key, which `JSONDecoder` ignores. Storing a bare `LibrarySnapshot` would have
+  failed on every existing file.
+- **`version` was removed rather than defaulted**, for the same reason in
+  reverse: a removed key is ignored on decode, where a *required* one would
+  break every backup written from now on.
+
+The harness covers both against a synthesised pre-retirement file.
 
 ## Storage
 
-- **Server: one JSON file**, `~/Library/Application Support/HankReads/library.json`,
-  written with `.atomic` (temp file + rename, so a crash mid-write leaves the old
-  file intact) and keeping a one-deep `library.json.bak`. Not SQLite: this is a
-  few thousand rows written a handful of times a day by one device, and a
-  greppable, diffable, restore-by-copying file is worth more than concurrency
-  this workload never has.
-- **Token** lives beside it in `token`, mode `0600`, minted on first run.
-  `hankreadsd --token` prints it.
-- **Phone: one cache file**, `library-cache.json` in Application Support,
-  holding the snapshot **and** the outbox together so a single atomic write
-  keeps them consistent. A missing or corrupt cache is a cold start, never an
-  error — the server still has the real library.
+- **One file**, `library-cache.json` in the app's Application Support directory,
+  written `.atomic` and saved on **every** mutation. Not SQLite: a few thousand
+  rows written a handful of times a day by one device, where a greppable file is
+  worth more than concurrency this workload never has.
+- **It is the only copy on the device.** Saving eagerly rather than on a timer or
+  at background matters more than it used to: a crash between an edit and a
+  deferred write would lose it outright, where the server used to have it.
+- A missing or corrupt cache still reads as empty rather than throwing — there's
+  nothing useful to do with the error on a first launch — but that is now a cold
+  start with no server behind it, which is what the backup folder is for.
+- `CachedState` is **still a one-field wrapper**, deliberately. See the migration
+  note in the Retired section.
+
+## Backup and restore (added 2026-08-31)
+
+`LibraryBackup` writes the whole library to a folder the owner picks — in
+practice one they made in iCloud Drive — and reads it back on a new phone.
+**This replaced the CloudKit plan**; see the section at the foot of this file.
+
+**It is backup, not sync.** One writer, one device, nothing reconciled. The app
+works identically with no folder chosen — but with the server gone, this is the
+**only** copy of the library off the phone.
+
+**It needs no iCloud entitlement**, which is the entire reason it exists rather
+than the CloudKit design. Reaching our *own* ubiquity container — what would put
+a branded HankReads folder in iCloud Drive, the way Obsidian has one — needs the
+iCloud capability and therefore a paid developer account. A folder the owner
+picks is an ordinary document-picker grant, the same mechanism `ObsidianVault`
+uses, and it works on a free team and in the simulator. **The cost is cosmetic:
+the folder has a plain folder icon, not the app's.**
+
+### Rules that are load-bearing
+
+- **Append-only.** Every backup is a new `hankreads-2026-08-31-143022.json`;
+  nothing is ever overwritten or deleted. That's what makes the dangerous case
+  survivable — a fresh install writing before you've restored leaves one useless
+  file *beside* the good ones, not on top of them.
+  - The stamp is only accurate to the second, so two backups in the same second
+    would collide. `write(_:at:into:)` **steps the stamp forward a second at a
+    time until the name is free**, which is why it takes a `Date` and returns the
+    name it actually used. Reachable in ordinary use: "Back up now" twice, or the
+    safety copy a restore takes moments after an automatic one.
+  - Pruning is deliberately absent. The folder is in Files and can be tidied by
+    hand; a scheme whose whole safety argument is "we never delete" shouldn't
+    delete.
+- **An empty library never writes.** The `books.isEmpty` guard is the second half
+  of the same protection. Interlocks with the next rule: a fresh install has no
+  stored hash *and* no books.
+- **Unchanged libraries don't write.** The SHA-256 of the encoded snapshot is
+  kept in `UserDefaults`, so closing the app without having read anything costs a
+  hash and no file. Without it the folder collects a file per launch instead of a
+  file per thing you actually read. **`manual: true` forces past it** — the way
+  out if the folder was emptied by hand and the stored hash claims a backup
+  exists that doesn't. `choose` clears the hash for the same reason.
+  - `SHA256`, not `hashValue`, which is seeded per process and would report every
+    library as changed on the first backup after a cold start.
+- **Never write into the vault.** This is the first code in the app that writes
+  to a picked folder, and the picker can't tell the two grants apart. Checked at
+  `choose` **and** again before every write, since either bookmark can be
+  re-pointed afterwards. `ObsidianVault.bookmarkKey` is internal rather than
+  private so the check shares the constant instead of repeating the string.
+  - Compared by **path components**, so `/a/bc` isn't read as inside `/a/b`.
+- **Written on `scenePhase == .background`, not nightly.** iOS won't promise a
+  background task runs on any particular night — it skips days when the app goes
+  unused — so a "nightly" backup silently becomes weekly and you find out when
+  you need it. Closing the app fires every time. `.background` and not
+  `.inactive`, which also fires for the app switcher.
+- **A restore backs up the current library first**, forced past the unchanged
+  check. The append-only folder makes a restore itself undoable, which matters
+  more now that it's the only copy off the device.
+  - Restore was briefly gated on "no server configured", since `adopt` wrote only
+    locally and the next sync would have undone it. That gate went with the
+    server.
+
+### Reading the folder back
+
+- `entries(in:)` **does not skip hidden files**, unlike the vault walk. An
+  evicted iCloud file is a hidden `.name.json.icloud` placeholder, and skipping
+  those would hide a backup exactly when it's needed — a new phone, where nothing
+  has downloaded. Placeholders are mapped back to the real name and flagged
+  `isDownloaded == false`; if both exist mid-download the real file wins.
+- **`startDownloadingUbiquitousItem` *is* called here**, though `ObsidianVault`
+  pointedly refuses to. That rule is about not acting on the owner's writing;
+  this is our own backup file. Polled rather than watched with `NSMetadataQuery`,
+  which would want a live query on a run loop to observe one file once.
+- **Restores are second-accurate, not exact.** ISO-8601 carries whole seconds, so
+  a round trip floors every date. Pre-existing — it's the wire format the daemon
+  has always used, and dates are displayed to the day.
+- `NSFileCoordinator` is not used. It coordinates between writers, there is only
+  ever one, and its coordinated block would tie up a cooperative thread. The
+  write is `.atomic`, so iCloud only ever sees the finished file.
 
 ## Architecture
 
@@ -364,18 +511,15 @@ never blocks the UI — the cache is already on screen.
                                              │  makeBook(work, edition, blurb)
                                              ▼
    HomeView / BookDetailsView ──────► LibraryStore  (@MainActor @Observable)
-        (renders snapshot)                   │  apply locally → outbox → save
+        (renders snapshot)                   │  apply → save, every mutation
                                              ▼
                                    LocalCache (library-cache.json)
                                              │
-                                        SyncClient
-                                             │ POST /sync {since, mutations}
+                                      LibraryBackup   on scenePhase .background
+                                             │        (skipped if unchanged)
                                              ▼
-                       hankreadsd  ── NWListener :8780, bearer token
-                                             │
-                                   LibraryFileStore (actor)
-                                             ▼
-                                       library.json  (+ .bak)
+                        a picked folder in iCloud Drive
+                          hankreads-2026-08-31-143022.json  (append-only)
 ```
 
 ### Files
@@ -387,20 +531,18 @@ never blocks the UI — the cache is already on screen.
     (ISO-8601 on both ends — a mismatch here silently corrupts every timestamp).
 - `HankReads/Services/OpenLibraryClient.swift` — search, editions, blurb, and
   `makeBook`, which fills each field from the most specific source that has it.
-- `HankReads/Services/SyncClient.swift` — `/sync` + `/health`, and
-  `ServerSettings` (host/port/token in `UserDefaults`).
-- `HankReads/Services/LocalCache.swift` — the on-device snapshot + outbox file.
+- `HankReads/Services/LocalCache.swift` — the on-device library file.
 - `HankReads/Services/ObsidianVault.swift` — the picker grant, the bookmark, and
-  finding a note by title.
+  finding a note by title. **Read-only, permanently.**
+- `HankReads/Services/LibraryBackup.swift` — the backup folder grant, the
+  append-only writer, and reading a backup back. The one place in the app that
+  writes to a picked folder.
 - `HankReads/Store/LibraryStore.swift` — the single source of truth on the
   phone. All book/session actions live here.
 - `HankReads/Views/` — `RootView` (tab bar), `HomeView`, `SearchView`,
   `EditionPickerView`, `BookDetailsView`, `SessionSheets` (finish / abandon /
   edit session / edit book), `LibraryView` (placeholder), `SettingsView`,
-  `Components/{BookCover,StarRating}`.
-- `hankreadsd/` — `main.swift` (args, startup banner), `SyncServer.swift`
-  (NWListener + routing), `LibraryFileStore.swift` (the actor + token),
-  `HTTPMessage.swift` (minimal HTTP/1.1), `LocalAddresses.swift`.
+  `RestoreBackupView` (picking a backup file), `Components/{BookCover,StarRating}`.
 
 ## Gotchas
 
@@ -426,15 +568,31 @@ never blocks the UI — the cache is already on screen.
   commit, wearing the clothes of a way out. Their `.cancellationAction` (a ✕ and
   a "Cancel" respectively) now writes nothing at all, and neither sheet touches
   the store before Save.
-- **Nothing has pull-to-refresh, on purpose.** Nothing edits the library
-  server-side — the mac mini only ever receives — so a refresh could only
-  return what's already on screen. Sync runs on launch (`RootView.task`), after
-  every local write (`mutate`), and from Settings' "Sync now", which is what
-  actually drains the outbox. `.refreshable` was removed from both Home and
-  Library; don't re-add it without a server that originates changes.
+- **Nothing has pull-to-refresh, on purpose.** This device is the only thing
+  that edits the library, so a refresh could only ever return what's already on
+  screen. `.refreshable` was removed from both Home and Library; don't re-add it
+  without something that originates changes elsewhere.
 - **A `Button` inside a `NavigationLink` label never gets its own taps** — the
   link takes them. The Currently Reading card's "I'm finished" button is a
   **sibling** of the link, not nested inside it. This bites every time.
+- **Covers must work offline, and two things make that true.**
+  `CachedAsyncImage` requests with **`.returnCacheDataElseLoad`**, and
+  `HankReadsApp.init` sizes `URLCache.shared` explicitly (16 MB memory / 100 MB
+  disk).
+  - A cover URL is an **immutable asset keyed by id** — `/b/id/8231856-L.jpg`
+    never returns a different image — so freshness is a meaningless question.
+    Open Library sends `cache-control: public, max-age=10800`, and the default
+    policy therefore revalidates after three hours; offline that fails and the
+    load throws, showing the title card for covers **already sitting on disk**.
+    The policy changes only retrieval — storage is governed by the response
+    headers and retention by `URLCache`, so nothing grows unbounded.
+  - The default `diskCapacity` isn't a documented number and has historically
+    been small enough that a few hundred covers evict each other. `Library/Caches`
+    is excluded from backups and purgeable by the system, which is correct here:
+    every byte in it is re-downloadable.
+  - The in-memory `NSCache` inside `CachedAsyncImage` is a *separate* layer and
+    is still memory-only. It exists for the cancellation bug below, not for
+    offline.
 - **Never use `AsyncImage` for covers — use `CachedAsyncImage`.** `AsyncImage`
   cancels its load when the view disappears, and a *later* `AsyncImage` for the
   same URL can come back **permanently stuck on the placeholder**. That's what
@@ -490,26 +648,19 @@ never blocks the UI — the cache is already on screen.
 - **`Color(.secondarySystemGroupedBackground)` is invisible on these screens.**
   Home and BookDetails sit on the plain system background, where the *grouped*
   colour is also white, so cards vanish. Use `.secondarySystemBackground`.
-- **`UserDefaults` launch arguments arrive as strings.** `object(forKey:) as? Int`
-  returns nil for `-serverPort 8791`, silently falling back to the default port —
-  which looks exactly like "the server is down". `ServerSettings.load` uses
-  `integer(forKey:)`, which coerces either shape. This is what `run-sim.sh`'s
-  optional arguments ride on.
-- **ATS: `NSAllowsLocalNetworking` is not enough.** It covers RFC 1918 and
-  link-local, but **Tailscale hands out `100.64.0.0/10` (CGNAT)** addresses and
-  MagicDNS names, which ATS still treats as arbitrary. `Info.plist` therefore
-  sets `NSAllowsArbitraryLoads` too. `NSLocalNetworkUsageDescription` is also
-  required or iOS 14+ fails the connection with no explanation.
+- **Two `.fileImporter` modifiers in one hierarchy: only the outer presents.**
+  The vault's importer sat on the `NavigationStack` and the backup section's on
+  a `Section` inside it, and "Choose backup folder…" silently did nothing.
+  `SettingsView` now has **one** importer with a `pickTarget` saying which folder
+  it's for. `pickTarget` is written only on a button tap and never cleared by the
+  presentation binding, so it's still correct when the completion runs. The same
+  trap applies to sibling `.sheet` and `.alert`.
 - **Multi-statement getters get no implicit return.** A `switch` expression
   after a `let` needs an explicit `return switch …`.
 - **Top-level code only works in a file named `main.swift`** — this bites in
   every headless harness (house-wide gotcha). Top-level *statements* are
   MainActor-isolated under Swift 6, but top-level **`func` declarations are
   not** — annotate helpers `@MainActor` when they touch the store.
-- **`SyncServer` captures only Sendable values, never `self`**, so the
-  `NWListener` handlers stay clean under Swift 6 isolation. `HTTPRequest.parse`
-  returning **nil means "keep reading"** (a request can split across TCP reads),
-  not "malformed" — only a throw means malformed.
 - **`@Observable` store + `.environment`**, matching the rest of the family:
   inject with `.environment(store)`, read with
   `@Environment(LibraryStore.self)`.
@@ -524,24 +675,24 @@ No XCTest target. Verify by compiling the **real** source files into a headless
 swiftc -swift-version 6 -o oltest main.swift \
   Shared/Book.swift HankReads/Services/OpenLibraryClient.swift
 
-# LibraryStore against a running hankreadsd (shelf transitions, outbox, offline)
+# LibraryStore against a scratch cache file (shelf transitions, persistence)
 swiftc -swift-version 6 -o storetest main.swift Shared/*.swift \
-  HankReads/Services/{SyncClient,LocalCache}.swift HankReads/Store/LibraryStore.swift
-```
-
-Drive the server directly with curl — `hankreadsd --dir /tmp/scratch --port 8791`
-keeps test data out of the real library:
-
-```sh
-TOKEN=$(hankreadsd --dir /tmp/scratch --token)
-curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8791/library
+  HankReads/Services/LocalCache.swift HankReads/Store/LibraryStore.swift
 ```
 
 ```sh
 # Markdown parser + vault title matching (Foundation-only, no simulator)
 swiftc -swift-version 6 -o mdtest main.swift \
   HankReads/Views/Components/MarkdownBlock.swift HankReads/Services/ObsidianVault.swift
+
+# Backup folder: naming, listing, the guards, refusing the vault
+swiftc -swift-version 6 -o backuptest Shared/*.swift main.swift \
+  HankReads/Services/{LibraryBackup,ObsidianVault}.swift
 ```
+
+The backup harness reaches the real `backUp` entry point, not just its helpers:
+`choose` tolerates a URL that isn't security-scoped, so a plain bookmark to a
+scratch directory is a good enough stand-in for a picker grant.
 
 **Verified:**
 - *Obsidian notes:* 50 checks. **Read-only proven, not assumed** — the vault is
@@ -562,25 +713,48 @@ swiftc -swift-version 6 -o mdtest main.swift \
   throw; **166 editions checked, zero `-1` sentinels leaked**; covers-first and
   English-first ordering invariants; page-count fallback to the work median;
   cover URL resolves 200 `image/jpeg`; empty query makes no request.
-- *Server:* `/health` unauthenticated; **401 on missing *and* wrong token**; 404
-  unknown route; 405 wrong method; push/pull; **version bumps only on writes**
-  (a pure fetch doesn't advance it); `deleteBook` cascades to its sessions;
-  garbage body → 400 with the process surviving; state survives a restart;
-  `.bak` written; token stable and `0600`.
-- *Client & store:* health, pull, push, `.unauthorized` on a bad token,
-  unreachable host fails immediately rather than hanging. Full store run:
-  add → Want to Read; startReading → Currently Reading with the outbox fully
-  drained; finish with rating → Finished; **abandon → Did Not Finish with
-  `finishDate == nil`**; "Want to read" pulls a finished book back;
-  **markAlreadyRead → Finished with `startDate == nil`**; offline writes queue
-  and stay visible locally; the queue drains on reconnect; cache survives a
-  cold start.
+- *Store:* add → Want to Read; startReading → Currently Reading; finish with
+  rating → Finished; **abandon → Did Not Finish carrying a `finishDate`, and
+  still off the Finished shelf** — the regression that change risks; "Want to
+  read" pulls a finished book back; **markAlreadyRead → Finished with
+  `startDate == nil`**; every mutation is on disk immediately (reloading the same
+  cache file matches the in-memory library); cache survives a cold start.
+  - The server-era checks — 401 on a bad token, offline queueing, the outbox
+    draining on reconnect — went with the code they tested.
+- *Backup:* 66 checks. Filenames round-trip and **sort chronologically by name**;
+  placeholders (`.name.json.icloud`) resolve to the real file and are flagged not
+  downloaded, with the real file winning when both exist; foreign files and near
+  misses ignored. Vault containment including `/a/bc` vs `/a/b`. **The two
+  guards, through the real `backUp`:** an empty library writes nothing; an
+  unchanged one writes nothing but the manual button forces past it; a changed
+  one writes; a newly chosen folder still gets its first backup. Refusing a
+  folder at or inside the vault, and accepting one outside. **The append-only
+  promise:** two backups in the same second get distinct names and neither is
+  replaced — the harness caught this as a real overwrite bug before the
+  step-forward loop existed. **The migration:** a synthesised pre-retirement
+  cache (carrying `version` and `outbox`) still decodes with its books intact, as
+  does a year-old backup file; a missing or corrupt file reads as empty rather
+  than throwing.
+- *On the real iPhone (2026-08-31):* **the migration is confirmed on hardware.**
+  Reinstalling over an install that predated the server's removal left the
+  library fully intact — a real `library-cache.json` carrying `version` and
+  `outbox` decoded into the trimmed `CachedState` exactly as the harness said it
+  would. That was the one irreversible risk in the whole retirement.
+- *Offline:* every library action is local file I/O — browsing, all session
+  actions, edits, the to-read list, Obsidian notes, and backup writes (a local
+  write that iCloud uploads later). **Only adding a book needs the network.**
+  Covers are the one thing that used to degrade offline; see the Gotchas entry.
+- *The backup scheme, end to end on real devices (2026-08-31):* picking a folder
+  in iCloud Drive through the document picker; the `.background` write landing in
+  it on closing the app; and **restoring onto a second device** — a fresh install
+  reading a backup written by another phone and adopting it. That last one is the
+  entire point of the feature and it works.
 - *App in the simulator:* builds and runs; Home renders the Currently Reading
   card, Finished and Want to Read shelves with real covers and correct shelf
   placement; search results render, including the **no-cover title-card
   fallback**; the edition picker renders the full cover wall with selection
   state and the pinned add bar. **The add path is confirmed end-to-end** —
-  picker → `store.add` → outbox → server, with the chosen edition's metadata.
+  picker → `store.add` → cache, with the chosen edition's metadata.
 
 **Not yet exercised:**
 - **Anything requiring a tap.** The terminal has no accessibility permission, so
@@ -592,27 +766,59 @@ swiftc -swift-version 6 -o mdtest main.swift \
 - **The Obsidian folder picker.** The parser, the title matching, and the
   read-only guarantee are covered headlessly, but choosing a vault needs a tap,
   and the harness runs against a scratch folder rather than real iCloud.
-- **Running on a real device** — needs `DEVELOPMENT_TEAM`. The iOS **local
-  network permission prompt** has therefore never been seen; it does not appear
-  in the simulator.
-- `hankreadsd` running on the actual **mac mini**, and reaching it over
-  **Tailscale** from cellular.
+- **The backup folder picker, and anything genuinely iCloud.** Same limitation:
+  the harness uses a scratch directory, so a real grant into iCloud Drive, the
+  `.icloud` placeholder path against actual eviction, and
+  `startDownloadingUbiquitousItem` have never run for real. Also untested is
+  whether the `.background` write reliably completes in the seconds iOS allows —
+  it's a small local file write, with the upload left to the OS, but that's
+  reasoning rather than evidence.
+- **The `.icloud` placeholder path**, and it may stay that way. `entries(in:)`
+  maps placeholders back to real filenames and `materialize` downloads them, both
+  covered headlessly — but the vault and backup folders are pinned *Keep
+  Downloaded*, so on real hardware the bytes have always been local. The
+  second-device restore didn't trigger it either. It's insurance against an
+  eviction that this setup is arranged never to have.
 
-## Open decision: CloudKit instead of the mac mini (raised 2026-08-29)
+## Superseded: CloudKit instead of the mac mini (raised 2026-08-29, dropped 2026-08-31)
 
-Parked mid-discussion to get back to app work. Nothing has been built or
-changed; this is the state of the argument so it can be picked up cold.
+**Not doing this.** A picked folder in iCloud Drive — see *Backup and restore*
+above — reaches the same goal for none of the cost, and crucially **without a
+paid developer account**, which gated every version of the CloudKit plan
+including in the simulator. The argument is kept because it's the reasoning that
+led to the folder, and because it's what to re-read if the requirements change.
 
-**The goal that drives it:** install the app and start using it with **no
-account**, and have the data follow you to a new phone. Explicitly *not* a
-goal: two devices in use at once. There will only ever be one writer.
+Two things that killed it, both found on picking it back up:
+
+- **The read-only mirror wasn't 508 lines you keep, it was 508 lines you
+  rewrite.** CloudKit container access needs the entitlement honoured by a team
+  signature, and a bare CLI tool can't embed a provisioning profile — those live
+  in `Contents/embedded.provisionprofile`. `hankreadsd` would have had to become
+  a signed `.app`, dragging the paid-signing exception onto the Mac side and
+  breaking the framing in *Signing*.
+- **The design was already a file.** "One record holding the snapshot as a
+  `CKAsset`" is a JSON file with a `CKRecord` wrapped round it. Dropping the
+  wrapper gets a copy that's greppable in Finder for free, which is the only
+  thing the mirror was ever for.
+
+**The goal that drove it, unchanged and now met:** install the app and start
+using it with **no account**, and have the data follow you to a new phone.
+Explicitly *not* a goal: two devices in use at once. There will only ever be one
+writer.
 
 **What that reframes.** This isn't a sync problem, it's backup-and-restore,
-which is much smaller. CloudKit's private database authenticates against the
-iCloud account already on the device — no signup, no token, and the developer
-can't read it either.
+which is much smaller. That reframing survived; only the mechanism changed.
 
-**`version: Int` is already dead code.** Traced it: the server bumps it
+---
+
+The rest is the original argument, as it stood when it was parked.
+
+**CloudKit's private database** authenticates against the iCloud account already
+on the device — no signup, no token, and the developer can't read it either.
+
+**`version: Int` is still dead code**, and the folder scheme doesn't revive it —
+a backup file is chosen by hand from a list, not adopted by comparing versions.
+Traced it: the server bumps it
 (`LibraryFileStore.swift:47`), the phone sends it as `since:`
 (`LibraryStore.swift:65`), and Settings displays it (`SettingsView.swift:96`).
 **Nothing reads it to make a decision** — `SyncServer` never looks at `since`,
@@ -650,32 +856,21 @@ but it's a choice, not an oversight.
   device not signed in gets no cloud, so the app must keep working local-only
   and heal when an account appears. That's a real code path.
 
-**The one open question:** does `hankreadsd` retire entirely, or stay on as a
-read-only mirror subscribing to the record and keeping a plain `library.json`
-on the mini? The mini is currently *only* transport and storage (508 lines: a
-token, `/health`, `/sync`, a JSON file) with no enrichment or backup logic, so
-CloudKit replaces it rather than joining it. The mirror's value is a
-greppable, non-Apple copy — an escape hatch, not a dependency.
+**The question that was open — retire `hankreadsd` or keep it as a mirror? —
+was answered by deleting it**, later the same day the backup folder landed. See
+the Retired section.
 
 ## Roadmap (not yet built)
 
 - **The Library tab** — a placeholder by design ("we'll work on this later").
   It's currently a plain searchable A–Z list so the tab isn't dead; sorting,
   filtering by shelf, and grouping are the obvious next steps.
-- **Keep `hankreadsd` alive on the mac mini** — a `~/Library/LaunchAgents`
-  plist with `KeepAlive`, the same approach `library` uses (deliberately *not*
-  `SMAppService`, which wants a stable signature). Then **Workshop can track it**:
-  it already has the three-signal probe pattern, and `/health` is unauthenticated
-  precisely so it can. **Hold off** — the CloudKit decision above may retire
-  the daemon outright, and this is wasted work if it does.
-- **Getting a book back *off* the to-read list** — deferred 2026-08-29, and the
-  known gap in the shelf model above. `setWantToRead(book, false)` already does
-  the work; what's missing is a menu item for it, and the wording is the actual
-  decision ("Remove from Want to Read"? something else?). Today the only way off
-  the list is to start the book.
 - **Reading progress** — a current-page field on the active session, which is
   the most obvious thing the spec leaves out.
 - **Barcode scanning** to add a book by pointing the camera at its ISBN.
-- **Backup** — `library.json` is trivially copyable; nothing does it on a
-  schedule yet. Largely answered by the CloudKit decision above, whichever way
-  the mirror question lands.
+- **A date picker on the abandon sheet.** It stamps today with no way to change
+  it, unlike the finish sheet. The session editor can move it afterwards, which
+  is why this hasn't been urgent.
+- **Backfilling set-aside dates** on sessions abandoned before 2026-08-30, which
+  carry no end date and fall back to "Started on {date}". Nothing migrates them;
+  the editor's "Set aside date" toggle fills them in one at a time.

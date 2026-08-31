@@ -119,7 +119,9 @@ struct FinishSessionSheet: View {
     }
 }
 
-/// Prompt shown when a book is abandoned. Records no finish date, by design.
+/// Prompt shown when a book is abandoned. Dates it today — there's no picker
+/// here, unlike the finish sheet, because you're putting the book down as you
+/// answer. The session editor can move the date afterwards.
 ///
 /// Nothing is written until Save. This used to offer "Skip", which abandoned
 /// the book anyway and only left the reason blank — the same trap
@@ -148,7 +150,7 @@ struct AbandonSessionSheet: View {
                 } header: {
                     Text("Why did you stop?")
                 } footer: {
-                    Text("Optional. No finish date is recorded for an abandoned book.")
+                    Text("Optional. Today is recorded as the day you set the book aside.")
                 }
             }
             .navigationTitle("Did Not Finish")
@@ -207,18 +209,24 @@ struct SessionEditorSheet: View {
                     if hasStart {
                         DatePicker("Started", selection: $start, displayedComponents: .date)
                     }
-                    Toggle("Finish date", isOn: $hasFinish)
+                    // The end date is the same field either way, but it means
+                    // something different depending on the toggle below, and
+                    // "Finished" over a book you gave up on reads as a mistake.
+                    Toggle(didNotFinish ? "Set aside date" : "Finish date", isOn: $hasFinish)
                     if hasFinish {
-                        DatePicker("Finished", selection: $finish, displayedComponents: .date)
+                        DatePicker(
+                            didNotFinish ? "Set aside" : "Finished",
+                            selection: $finish,
+                            displayedComponents: .date
+                        )
                     }
                 }
 
+                // No footer. It used to explain that an abandoned session keeps
+                // no finish date, which stopped being true when DNF sessions
+                // started carrying one.
                 Section {
                     Toggle("Did not finish", isOn: $didNotFinish)
-                } footer: {
-                    if didNotFinish {
-                        Text("An abandoned session keeps no finish date.")
-                    }
                 }
 
                 if !didNotFinish {
@@ -285,10 +293,10 @@ struct SessionEditorSheet: View {
         var updated = session
         updated.startDate = hasStart ? start : nil
         updated.didNotFinish = didNotFinish
-        // Enforce the invariant rather than trusting the toggles: an abandoned
-        // session must never carry a finish date, or it reads as completed on
-        // the Home shelves.
-        updated.finishDate = didNotFinish ? nil : (hasFinish ? finish : nil)
+        // Kept for an abandoned session too — it's the day you set the book
+        // down. What stops that reading as completed is `isFinished`, which
+        // tests the flag alongside the date, not the date on its own.
+        updated.finishDate = hasFinish ? finish : nil
         updated.rating = didNotFinish ? nil : rating
         updated.review = didNotFinish || review.isEmpty ? nil : review
         updated.didNotFinishReason = didNotFinish && !reason.isEmpty ? reason : nil

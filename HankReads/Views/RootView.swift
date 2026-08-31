@@ -24,7 +24,6 @@ import SwiftUI
 /// a tab-bar image**, so no view-level animation runs there. A `plus` that
 /// rotated 45° into an `xmark` was tried and simply snapped — see CLAUDE.md.
 struct RootView: View {
-    @Environment(LibraryStore.self) private var store
     @State private var selection: TabItem = .home
     /// Where to return to when search is dismissed or a book is added.
     @State private var lastBrowsedTab: TabItem = .home
@@ -51,11 +50,6 @@ struct RootView: View {
                 value: TabItem.search, role: .search) {
                 SearchView(onClose: closeSearch, onAdded: openAddedBook)
             }
-        }
-        .task {
-            // Catch up with the server on launch. The cache is already on
-            // screen, so this fills in behind the UI rather than blocking it.
-            await store.sync()
         }
     }
 

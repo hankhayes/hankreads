@@ -45,10 +45,9 @@ struct HomeView: View {
             .navigationDestination(for: UUID.self) { bookID in
                 BookDetailsView(bookID: bookID)
             }
-            // No `.refreshable`: nothing edits the library server-side, so a
-            // pull-to-refresh could only ever return what's already on screen.
-            // Sync still runs on launch, after every local write, and from
-            // Settings' "Sync now" — which is what actually drains the outbox.
+            // No `.refreshable`: this device is the only thing that edits the
+            // library, so a pull-to-refresh could only ever return what's
+            // already on screen.
             .sheet(isPresented: $showingSettings) {
                 SettingsView()
             }

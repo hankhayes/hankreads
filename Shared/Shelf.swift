@@ -48,8 +48,12 @@ extension LibrarySnapshot {
     func shelf(for book: Book) -> Shelf {
         if activeSession(for: book.id) != nil { return .currentlyReading }
         guard let latest = sessions(for: book.id).first else { return .wantToRead }
-        if latest.isFinished { return .finished }
+        // Abandoned first. `isFinished` already excludes a DNF, but an
+        // abandoned session now carries a finish date, so the two tests look
+        // alike from the outside and the safe order is the one where a mistake
+        // in either can't file a book you gave up on under Finished.
         if latest.didNotFinish { return .didNotFinish }
+        if latest.isFinished { return .finished }
         return .wantToRead
     }
 

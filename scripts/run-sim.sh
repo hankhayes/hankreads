@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
 # Build, install and launch HankReads in the simulator.
 #
-# Optionally points the app at a running hankreadsd without typing anything
-# into Settings — UserDefaults reads NSArgumentDomain, so `-serverHost …`
-# overrides the stored values for this launch only.
-#
-#   ./scripts/run-sim.sh                          # just launch
-#   ./scripts/run-sim.sh 127.0.0.1 8780 <token>   # launch pointed at a server
+# Took host/port/token arguments to point the app at a running hankreadsd. The
+# server was retired on 2026-08-31 and there is nothing left to configure.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -53,15 +49,9 @@ if [ -z "${APP:-}" ] || [ ! -d "$APP" ]; then
     exit 1
 fi
 
-# Reinstalling preserves the app's data container, so the server details typed
-# into Settings survive.
+# Reinstalling preserves the app's data container, so the library and both
+# folder grants (vault, backup) survive a rebuild.
 xcrun simctl terminate "$SIM_ID" com.hank.HankReads 2>/dev/null || true
 xcrun simctl install "$SIM_ID" "$APP"
 
-if [ $# -ge 3 ]; then
-    echo "==> pointing at $1:$2"
-    xcrun simctl launch "$SIM_ID" com.hank.HankReads \
-        -serverHost "$1" -serverPort "$2" -serverToken "$3"
-else
-    xcrun simctl launch "$SIM_ID" com.hank.HankReads
-fi
+xcrun simctl launch "$SIM_ID" com.hank.HankReads

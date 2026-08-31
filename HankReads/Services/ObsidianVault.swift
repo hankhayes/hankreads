@@ -27,7 +27,10 @@ import Foundation
 @MainActor
 @Observable
 final class ObsidianVault {
-    private static let bookmarkKey = "obsidianVaultBookmark"
+    /// Not private: `LibraryBackup` reads it to refuse a backup folder at or
+    /// inside the vault. Sharing the constant rather than repeating the string
+    /// means renaming the key can't silently disarm that check.
+    static let bookmarkKey = "obsidianVaultBookmark"
     private static let nameKey = "obsidianVaultName"
 
     /// Name of the chosen folder, for display in Settings. Nil when unset.

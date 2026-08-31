@@ -96,18 +96,41 @@ struct BookActionButton: View {
         }
 
         var alternates: [Option] {
-            if shelf == .currentlyReading { return [.didNotFinish] }
+            // Two ways out of a book you're reading, and they say different
+            // things: one records that you gave up on it, the other that you
+            // never really began.
+            if shelf == .currentlyReading { return [.didNotFinish, .moveBackToWantToRead] }
             // Already queued, so "Want to read" would be a button that does
             // nothing. What's left to say is that you've read it — which the
             // primary action, which starts a *new* session, doesn't cover.
-            if onToReadList { return [.alreadyRead] }
+            if onToReadList {
+                // The two queued cases share no options at all, because history
+                // is exactly what each one turns on.
+                //
+                // "Already read" exists to log a read we have no record of — so
+                // it's meaningless on a book that already carries a finished or
+                // abandoned session, where all it could add is a second,
+                // dateless one alongside the real thing.
+                //
+                // Taking it off the list is the reverse: only offered where the
+                // book would land somewhere. One with no sessions is queued by
+                // definition (`isOnToReadList`), so clearing the flag would put
+                // it straight back and the item would do nothing.
+                return hasHistory ? [.removeFromWantToRead] : [.alreadyRead]
+            }
             return [.wantToRead]
         }
     }
 
+    /// **Sentence case throughout, including inside the quotes.** A quoted shelf
+    /// name is written "Want to read", not "Want to Read" as `Shelf.title` has
+    /// it — so the label deliberately doesn't match the chip and section header
+    /// letter for letter. That's the chosen trade: consistent labels beat labels
+    /// that quote another view's capitalisation.
     private enum Option: Hashable {
         case startReading, finished, readAgain
         case wantToRead, alreadyRead, didNotFinish
+        case moveBackToWantToRead, removeFromWantToRead
 
         var label: String {
             switch self {
@@ -121,12 +144,20 @@ struct BookActionButton: View {
             // behind it — see `alternates` — so it can name the shelf outright
             // without ever reading as "you want to read this", which is the
             // wrong tense for a book you've already read.
-            case .wantToRead:    #"Mark as "Want to Read""#
+            case .wantToRead:    #"Mark as "Want to read""#
             case .alreadyRead:   "Already read"
             // Names the shelf it lands on, rather than describing the act of
             // putting it down — "Stop reading" read as a pause, which is not
             // what this records.
             case .didNotFinish:  #"Mark as "Did not finish""#
+            // "Move back", not "Mark as" like its two siblings: this one undoes
+            // something rather than recording something, and the wording is the
+            // only warning that the current session goes with it.
+            case .moveBackToWantToRead: #"Move back to "Want to read""#
+            // Names the *list*, not the library — this only unqueues the book.
+            // Its shelf, its sessions and its rating all stay exactly as they
+            // are; "Remove from Library" is the one that takes things away.
+            case .removeFromWantToRead: #"Remove from "Want to read""#
             }
         }
     }
@@ -146,6 +177,17 @@ struct BookActionButton: View {
 
         case .wantToRead:
             store.setWantToRead(book, true)
+
+        case .removeFromWantToRead:
+            // Just the flag. The book's shelf comes from its sessions, which
+            // this doesn't touch, so it drops off the list and stays put
+            // everywhere else.
+            store.setWantToRead(book, false)
+
+        case .moveBackToWantToRead:
+            // No sheet: there's nothing to ask about, unlike finishing or
+            // abandoning. The session is thrown away rather than recorded.
+            store.moveBackToWantToRead(book)
 
         case .alreadyRead:
             // Nothing is written yet: the sheet's Save is what logs it, so

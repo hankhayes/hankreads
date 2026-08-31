@@ -1,23 +1,22 @@
 import Foundation
 
-/// What the phone keeps on disk between launches: the last library it saw from
-/// the server, plus any writes that haven't reached the server yet.
+/// What the phone keeps on disk between launches: the library.
 ///
-/// Both live in **one file** so a single atomic write keeps them consistent.
-/// Saving them separately could crash between the two and leave an outbox
-/// referring to a snapshot that was never stored.
+/// **A wrapper around one field looks pointless and isn't.** The file has always
+/// been `{"snapshot": …, "outbox": […]}`, and keeping the outer shape means
+/// every cache written before the server was retired (2026-08-31) still loads —
+/// the `outbox` key is simply an unknown one now, which `JSONDecoder` ignores.
+/// Storing a bare `LibrarySnapshot` would fail to decode those files, and since
+/// there's no longer a server to re-fetch from, that would be the whole library.
 struct CachedState: Codable, Sendable {
     var snapshot: LibrarySnapshot
-    /// Writes made locally and not yet acknowledged by the server, in the order
-    /// they happened. Replayed on the next successful sync.
-    var outbox: [Mutation]
 
-    static let empty = CachedState(snapshot: .empty, outbox: [])
+    static let empty = CachedState(snapshot: .empty)
 }
 
-/// Reads and writes the cache file. The mac mini is the source of truth; this
-/// is what makes the app usable on the subway, and what makes launch instant
-/// instead of a spinner over the network.
+/// Reads and writes the cache file — now the **only** copy of the library on the
+/// device, since the phone stopped syncing to a server. `LibraryBackup` is what
+/// gets a copy off the device.
 struct LocalCache: Sendable {
     let fileURL: URL
 
@@ -34,8 +33,10 @@ struct LocalCache: Sendable {
         return directory.appending(path: "library-cache.json")
     }
 
-    /// Never throws: a missing or corrupt cache is a cold start, not a failure.
-    /// The server still holds the real library, so the worst case is one sync.
+    /// Never throws: a missing or corrupt cache reads as empty. That used to be
+    /// cheap — the server held the real library — and now it isn't, which is
+    /// what the backup folder is for. It stays non-throwing anyway: a first
+    /// launch has no file, and there's nothing useful to do with the error.
     func load() -> CachedState {
         guard let data = try? Data(contentsOf: fileURL) else { return .empty }
         return (try? WireFormat.decoder().decode(CachedState.self, from: data)) ?? .empty

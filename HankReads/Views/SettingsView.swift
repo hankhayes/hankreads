@@ -1,85 +1,50 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Where the phone is pointed at the mac mini, plus sync status.
+/// The two folders the app is pointed at, and what's in the library.
 ///
-/// Everything here is typed in once. `hankreadsd` prints the host, port, and
-/// token on startup — that's what these three fields are for.
+/// It used to open on host/port/token for the mac mini. That's gone with the
+/// server (2026-08-31) — there is nothing to configure to make the app work, and
+/// both remaining sections are optional extras.
 struct SettingsView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(ObsidianVault.self) private var vault
+    @Environment(LibraryBackup.self) private var backup
     @Environment(\.dismiss) private var dismiss
 
-    @State private var host = ""
-    @State private var port = ""
-    @State private var token = ""
-    @State private var healthResult: HealthResult?
-    @State private var isChecking = false
-    @State private var choosingVault = false
-    @State private var vaultError: String?
+    /// **One importer for both folders**, chosen by `pickTarget`.
+    ///
+    /// Not two `.fileImporter` modifiers in the same hierarchy: SwiftUI runs the
+    /// outermost and the inner one never presents. That was a real bug — the
+    /// vault's importer sat on the `NavigationStack` and silently swallowed the
+    /// backup section's, so "Choose backup folder…" did nothing at all.
+    ///
+    /// `pickTarget` is written only when a button is tapped, never cleared by
+    /// the presentation binding, so it's still correct when the completion
+    /// handler runs.
+    @State private var isPickingFolder = false
+    @State private var pickTarget: PickTarget = .vault
 
-    private enum HealthResult { case reachable, unreachable }
+    @State private var vaultError: String?
+    @State private var backupError: String?
+    @State private var restoring = false
+
+    private enum PickTarget { case vault, backup }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Host") {
-                        TextField("192.168.1.50", text: $host)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    LabeledContent("Port") {
-                        TextField("8780", text: $port)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    LabeledContent("Token") {
-                        TextField("paste token", text: $token)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .multilineTextAlignment(.trailing)
-                    }
-                } header: {
-                    Text("Server")
-                } footer: {
-                    Text("Run `hankreadsd --token` on the server to print its token.")
-                }
-
-                Section {
-                    Button {
-                        Task { await checkHealth() }
-                    } label: {
-                        HStack {
-                            Text("Test connection")
-                            Spacer()
-                            if isChecking {
-                                ProgressView()
-                            } else if let healthResult {
-                                Image(systemName: healthResult == .reachable
-                                      ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                    .foregroundStyle(healthResult == .reachable ? .green : .red)
-                            }
-                        }
-                    }
-                    .disabled(host.trimmed.isEmpty || isChecking)
-                }
-
-                Section {
                     if vault.isConfigured {
                         LabeledContent("Vault", value: vault.folderName ?? "—")
-                        Button("Choose a different folder…") { choosingVault = true }
+                        Button("Choose a different folder…") { pick(.vault) }
                         Button("Disconnect", role: .destructive) { vault.forget() }
                     } else {
-                        Button("Choose vault folder…") { choosingVault = true }
+                        Button("Choose vault folder…") { pick(.vault) }
                     }
 
                     if let vaultError {
-                        Text(vaultError)
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                        Text(vaultError).font(.caption).foregroundStyle(.red)
                     }
                 } header: {
                     Text("Obsidian")
@@ -92,86 +57,116 @@ struct SettingsView: View {
                          + "A note is matched when its filename is the book's title. Read-only.")
                 }
 
-                Section("Sync") {
-                    LabeledContent("Library version", value: "\(store.snapshot.version)")
+                backupSection
+
+                Section("Library") {
                     LabeledContent("Books", value: "\(store.snapshot.books.count)")
                     LabeledContent("Sessions", value: "\(store.snapshot.sessions.count)")
-
-                    if store.hasPendingWrites {
-                        LabeledContent("Pending writes") {
-                            Text("\(store.state.outbox.count)")
-                                .foregroundStyle(.orange)
-                        }
-                    }
-
-                    if let lastSynced = store.lastSyncedAt {
-                        LabeledContent(
-                            "Last synced",
-                            value: lastSynced.formatted(.relative(presentation: .named))
-                        )
-                    }
-
-                    if let error = store.syncError {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-
-                    Button("Sync now") {
-                        Task { await store.sync() }
-                    }
-                    .disabled(store.isSyncing)
                 }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        save()
-                        dismiss()
-                    }
+                    Button("Done") { dismiss() }
                 }
             }
-            .fileImporter(isPresented: $choosingVault, allowedContentTypes: [.folder]) { result in
-                switch result {
-                case let .success(url):
-                    do {
-                        try vault.choose(url)
-                        vaultError = nil
-                    } catch {
-                        vaultError = error.localizedDescription
-                    }
-                case let .failure(error):
-                    vaultError = error.localizedDescription
-                }
+            .fileImporter(isPresented: $isPickingFolder, allowedContentTypes: [.folder]) { result in
+                choose(result)
             }
-            .onAppear {
-                host = store.settings.host
-                port = String(store.settings.port)
-                token = store.settings.token
-            }
+            .sheet(isPresented: $restoring) { RestoreBackupView() }
         }
     }
 
-    private func save() {
-        // Assigning triggers the store's didSet, which persists and re-syncs.
-        store.settings = ServerSettings(
-            host: host.trimmed,
-            port: Int(port.trimmed) ?? 8780,
-            token: token.trimmed
-        )
+    // MARK: - Backup
+
+    @ViewBuilder
+    private var backupSection: some View {
+        Section {
+            if backup.isConfigured {
+                LabeledContent("Folder", value: backup.folderName ?? "—")
+
+                if let last = backup.lastBackupAt {
+                    LabeledContent(
+                        "Last backup",
+                        value: last.formatted(.relative(presentation: .named))
+                    )
+                }
+
+                Button {
+                    Task { await backup.backUp(store.snapshot, manual: true) }
+                } label: {
+                    HStack {
+                        Text("Back up now")
+                        Spacer()
+                        if backup.isWorking { ProgressView() }
+                    }
+                }
+                .disabled(backup.isWorking || store.snapshot.books.isEmpty)
+
+                Button("Restore from a backup…") { restoring = true }
+                    .disabled(backup.isWorking)
+
+                Button("Choose a different folder…") { pick(.backup) }
+                Button("Forget this folder", role: .destructive) { backup.forget() }
+            } else {
+                Button("Choose backup folder…") { pick(.backup) }
+            }
+
+            if let message = backupStatus {
+                Text(message.text)
+                    .font(.caption)
+                    .foregroundStyle(message.isError ? .red : .secondary)
+            }
+        } header: {
+            Text("Backup")
+        } footer: {
+            Text("A new file is written each time the app closes, and nothing is ever "
+                 + "overwritten. Pick a folder in iCloud Drive so the backups reach a "
+                 + "new phone — it's the only copy of your library off this device.")
+        }
     }
 
-    private func checkHealth() async {
-        isChecking = true
-        defer { isChecking = false }
-        let candidate = ServerSettings(
-            host: host.trimmed,
-            port: Int(port.trimmed) ?? 8780,
-            token: token.trimmed
-        )
-        let ok = await SyncClient().health(settings: candidate)
-        healthResult = ok ? .reachable : .unreachable
+    /// The outcome of the last backup, in words. One that deliberately wrote
+    /// nothing has to read differently from one that failed.
+    private var backupStatus: (text: String, isError: Bool)? {
+        if let backupError { return (backupError, true) }
+        return switch backup.lastOutcome {
+        case .written(let name):  ("Saved \(name).", false)
+        case .unchanged:          ("Nothing has changed since the last backup.", false)
+        case .empty:              ("There's nothing in the library to back up yet.", false)
+        case .failed(let reason): (reason, true)
+        case nil:                 nil
+        }
+    }
+
+    // MARK: - Picking
+
+    private func pick(_ target: PickTarget) {
+        pickTarget = target
+        isPickingFolder = true
+    }
+
+    private func choose(_ result: Result<URL, Error>) {
+        let failure: String?
+        switch result {
+        case let .success(url):
+            do {
+                switch pickTarget {
+                case .vault:  try vault.choose(url)
+                case .backup: try backup.choose(url)
+                }
+                failure = nil
+            } catch {
+                failure = error.localizedDescription
+            }
+        case let .failure(error):
+            failure = error.localizedDescription
+        }
+
+        switch pickTarget {
+        case .vault:  vaultError = failure
+        case .backup: backupError = failure
+        }
     }
 }

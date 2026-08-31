@@ -5,7 +5,6 @@ options:
     # iOS 26 so Liquid Glass (.buttonStyle(.glass)) can be used directly rather
     # than behind availability shims. The phone this runs on must be on 26.
     iOS: "26.0"
-    macOS: "14.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -31,14 +30,6 @@ targets:
         # Set DEVELOPMENT_TEAM (here or in Xcode) to build for a real device.
         # Simulator builds need no team.
 
-  hankreadsd:
-    type: tool
-    platform: macOS
-    sources:
-      - hankreadsd
-      - Shared
-    settings:
-      base:
-        PRODUCT_NAME: hankreadsd
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "-"
+# `Shared/` is still its own directory even though only one target compiles it
+# now: it is the stored data model, and the app's services and views are not.
+# The `hankreadsd` target that used to share it was removed on 2026-08-31.
