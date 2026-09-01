@@ -124,13 +124,6 @@ struct Book: Codable, Sendable, Identifiable, Hashable {
         let given = parts.joined(separator: " ")
         return given.isEmpty ? family : "\(family), \(given)"
     }
-
-    /// Just the year, when we can find one in the free-form date string.
-    var publishedYear: String? {
-        guard let publishedDate else { return nil }
-        let digits = publishedDate.split(whereSeparator: { !$0.isNumber })
-        return digits.first(where: { $0.count == 4 }).map(String.init)
-    }
 }
 
 extension Book {

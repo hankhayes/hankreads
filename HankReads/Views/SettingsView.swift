@@ -12,6 +12,10 @@ struct SettingsView: View {
     @Environment(LibraryBackup.self) private var backup
     @Environment(\.dismiss) private var dismiss
 
+    /// The same key the app root reads, so picking a segment repaints
+    /// immediately rather than on the next launch.
+    @AppStorage(Appearance.storageKey) private var appearance: Appearance = .auto
+
     /// **One importer for both folders**, chosen by `pickTarget`.
     ///
     /// Not two `.fileImporter` modifiers in the same hierarchy: SwiftUI runs the
@@ -34,6 +38,17 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Appearance") {
+                    Picker("Appearance", selection: $appearance) {
+                        ForEach(Appearance.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    // The section header already says "Appearance"; the label
+                    // would repeat it. Hiding rather than removing keeps it for
+                    // VoiceOver, which reads the control on its own.
+                    .labelsHidden()
+                }
+
                 Section {
                     if vault.isConfigured {
                         LabeledContent("Vault", value: vault.folderName ?? "—")
@@ -76,6 +91,11 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $restoring) { RestoreBackupView() }
         }
+        // No `.preferredColorScheme` here, deliberately. This sheet used to
+        // apply its own because the root's didn't reach it; that fixed light
+        // and dark but not Auto, and the two repainted at visibly different
+        // speeds. The window override in `Appearance.apply` covers this screen
+        // along with everything behind it.
     }
 
     // MARK: - Backup

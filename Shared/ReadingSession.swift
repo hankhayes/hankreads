@@ -86,6 +86,11 @@ struct ReadingSession: Codable, Sendable, Identifiable, Hashable {
         finishDate ?? startDate ?? .distantPast
     }
 
-    static let ratingRange: ClosedRange<Double> = 1.0...5.0
+    /// The granularity of a rating — half a star. `StarRating` rounds to it and
+    /// uses it as the floor, so a drag can't land on zero.
+    ///
+    /// There was a `ratingRange` beside this, `1.0...5.0`, unused since the
+    /// initial commit: the ceiling is written as a literal `5.0` where it's
+    /// needed and the floor is this. Don't reintroduce it without a caller.
     static let ratingStep: Double = 0.5
 }

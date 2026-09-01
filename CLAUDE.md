@@ -539,10 +539,142 @@ the folder has a plain folder icon, not the app's.**
   writes to a picked folder.
 - `HankReads/Store/LibraryStore.swift` — the single source of truth on the
   phone. All book/session actions live here.
-- `HankReads/Views/` — `RootView` (tab bar), `HomeView`, `SearchView`,
-  `EditionPickerView`, `BookDetailsView`, `SessionSheets` (finish / abandon /
-  edit session / edit book), `LibraryView` (placeholder), `SettingsView`,
-  `RestoreBackupView` (picking a backup file), `Components/{BookCover,StarRating}`.
+- `HankReads/App/Appearance.swift` — light / dark / auto, persisted under one
+  key that both the app root and Settings read.
+- `HankReads/App/HomeLayout.swift` — which shelves Home draws and in what order.
+  Same deal as `Appearance`: a **device preference in `UserDefaults`**, not
+  library data, so it isn't in the backup file and doesn't follow a restore.
+- `HankReads/Views/` — `RootView` (tab bar), `HomeView`, `EditHomeView` (**the
+  one UIKit screen** — a `UITableView` for its reorder feel), `SearchView`, `EditionPickerView`, `BookDetailsView`, `SessionSheets` (finish /
+  abandon / edit session / edit book), `LibraryView` (placeholder),
+  `SettingsView`, `RestoreBackupView` (picking a backup file),
+  `Components/{BookCover,StarRating}`.
+
+## Home is arranged, not fixed (added 2026-08-31)
+
+Home used to be `Shelf.sections`, a hard-coded `[.finished, .wantToRead]` under
+the Currently Reading card. It's a stored preference now — `HomeLayout`, edited
+on the **Edit Home** screen reached from the "Edit" button at Home's top left.
+
+- **All four shelves are in the list, Currently Reading included.** It still
+  renders as the hero card rather than a `ShelfRow` — it's the one shelf with its
+  own presentation — but it can be moved and hidden like any other.
+- **Did Not Finish is in there too**, arranged last and hidden. What was a rule
+  in `Shelf.swift` ("Home isn't a standing reminder of what you gave up on") is
+  now a default one tick away.
+- **`HomeLayout.default` draws exactly what the old `Shelf.sections` did**, so an
+  install that never opens the screen looks unchanged.
+- **`order` holds every shelf, hidden ones included.** Unticking a shelf and
+  re-ticking it puts it back where it was rather than at the end. `init` is the
+  only way to build one and it normalises: duplicates dropped, missing cases
+  appended **hidden** (a `Shelf` added in a later build has to land somewhere,
+  and arriving on Home uninvited is the worse surprise).
+- **Emptiness still beats visibility.** Ticking a shelf means "show it when it
+  has books", not "reserve a heading" — which is what Home always did. That's the
+  only reason a ticked shelf can be missing from Home, and it's why each edit row
+  prints a count.
+- **Hiding everything is allowed** and lands on `NothingOnHomeView`, a
+  `ContentUnavailableView` with a button back into the editor, rather than a
+  blank screen.
+- The **Edit button is absent on an empty library** (the gear isn't): with no
+  books every shelf is empty and rearranging them changes nothing. Same rule as
+  the dropdown menus — never offer a control that does nothing.
+
+### The tick is not a selection, and that's the point
+
+`List` will draw the circular tick for free: give it a `selection:` binding with
+edit mode active and every row gets one, which is what a first version did. **It
+was wrong**, and the reasons are worth keeping because the free version looks so
+much like the right answer:
+
+- A selected row **turns grey**. Here the tick means "shown on Home", and a shown
+  shelf is not a highlighted one.
+- **Dragging one selected row drags every other selected row with it.** That's
+  correct for "move these three into a folder" and wrong for this, where each
+  shelf is positioned on its own.
+
+So there is **no selection anywhere on this screen**; the tick is an ordinary
+`Button` at the row's leading edge, `.buttonStyle(.plain)` so the row doesn't
+flash.
+
+### The list is a `UITableView`, and only because of the drag
+
+**This is the one screen in the app that isn't SwiftUI.** A SwiftUI `List` with
+`.onMove` reorders natively and was the second version — correct, and it still
+felt wrong: SwiftUI puts a **press-and-hold in front of the lift**, noticeably
+longer than Mail's. There is no way to shorten it. `onMove(perform:)` is the
+entire public surface; the iOS 26.2 SDK has nothing on `List` for reorder
+cadence or hold duration, and the UIKit knobs that exist
+(`UICollectionView.reorderingCadence`, `UITableViewCell.showsReorderControl`)
+aren't surfaced through it.
+
+Mail feels quicker because Mail is a `UITableView`, whose **reorder control
+starts the move on touch-down with no press duration at all**. `ShelfOrderTable`
+is that table, wrapped in a `UIViewControllerRepresentable`. It buys exactly one
+thing — the feel of the drag. Everything else stayed: the row content is the same
+SwiftUI view, hosted per cell with `UIHostingConfiguration`, so it self-sizes and
+redraws like any other view.
+
+Four settings are load-bearing, and a fifth thing is worth knowing:
+
+- **`allowsSelectionDuringEditing = false`.** Editing a table normally means
+  selecting rows in it. Rows here are never selected, so nothing goes grey — the
+  same requirement the SwiftUI version failed, met a different way.
+- **`editingStyleForRowAt` = `.none`**, or every row gets a red delete circle at
+  its leading edge, where the tick lives. `shouldIndentWhileEditingRowAt` is
+  false beside it.
+- **`dragInteractionEnabled = false`.** With a drag delegate set, UIKit routes
+  reordering through drag-and-drop, which brings back the long press this whole
+  arrangement exists to avoid. There is no drag delegate; turning the interaction
+  off as well makes that a decision rather than an omission.
+- **A plain `UIViewController`, not a `UITableViewController`**, which would want
+  to own the navigation item the SwiftUI `NavigationStack` outside it already
+  owns. The table is pinned to the view rather than its safe area so its own
+  content inset handles the home indicator.
+- **The coordinator keeps its own copy of the order and updates it inside
+  `moveRowAt`, before SwiftUI hears about the drag.** UIKit has already animated
+  the row into place by then; when the new layout comes back round through
+  `updateUIViewController` it matches, so `apply` sees no change and doesn't
+  reload. Reloading there would replace UIKit's animation with a hard cut at the
+  end of every drag.
+
+**The row holds its own `@AppStorage` rather than being handed its state.** A
+hosting configuration is built when a cell is configured, so a tick reporting
+upward would need the cell reconfigured to redraw. Reading the preference in the
+row means SwiftUI updates it in place, and **the table never hears about
+visibility at all** — it owns the order and nothing else.
+
+### Storage
+
+`@AppStorage(HomeLayout.storageKey)` in both `HomeView` and `EditHomeView`, which
+is what makes a tick or a drag land on Home *behind* the sheet rather than on the
+next launch.
+
+`@AppStorage` holds `String`-backed `RawRepresentable`s and nothing else
+composite, so **the raw value is JSON**. It goes through a `Stored` struct whose
+fields are `[String]`, and that indirection is load-bearing: decoding straight
+into `[Shelf]` **throws on the whole array** the moment one raw value is
+unrecognised, so renaming or retiring a case would make every stored layout
+undecodable at once. `compactMap` drops the stranger and `init(order:visible:)`
+fills the gap back in. Returning nil is how `@AppStorage` is told to fall back to
+`.default`, so the garbage paths must stay dumb rather than clever.
+
+`visible` is written in `order`'s order rather than the set's, which has none —
+otherwise the stored string churns between identical layouts.
+
+**`HomeLayout.reorder` takes the finished permutation, not offsets.** There was a
+`move(fromOffsets:toOffset:)` matching SwiftUI's `.onMove`, whose `toOffset`
+indexes the list *before* anything moves — it needed an index conversion and a
+whole second harness comparing it against SwiftUI's own across 826 drags.
+`UITableView` hands back a plain post-move permutation, so both are gone.
+Feeding it back through `init` re-checks every-shelf-exactly-once on the way in,
+so a drag can't corrupt the order even if the caller is wrong.
+
+(That also settled a smaller trap worth remembering: `move(fromOffsets:toOffset:)`
+looks like a stdlib method and isn't — it's SwiftUICore's extension on
+`RangeReplaceableCollection`, so calling it would have pulled SwiftUI into a type
+that has to stay Foundation-only for the harness to compile. The app target built
+either way; the harness is what caught it.)
 
 ## Gotchas
 
@@ -568,10 +700,79 @@ the folder has a plain folder icon, not the app's.**
   commit, wearing the clothes of a way out. Their `.cancellationAction` (a ✕ and
   a "Cancel" respectively) now writes nothing at all, and neither sheet touches
   the store before Save.
+- **An optional date is a picker plus a Clear button, not a `Toggle`**
+  (`ClearableDate`, 2026-08-31). The switches above conditional `DatePicker`s
+  cost two rows for one fact and made the section jump as the picker appeared
+  and disappeared. The picker is always on screen now and clearing only
+  **disables** it — which means the button has to be the way back as well as the
+  way out, so it's **a grey ✕ when there's a date and an accent + when there
+  isn't**, sitting to the picker's right. The date is kept while cleared, so an
+  accidental clear is one tap to undo; `isSet` alone decides what's written.
+  - **The finish date in `FinishSessionSheet` has no Clear**, deliberately.
+    `store.finish` takes a non-optional date, and a session with no finish date
+    and no DNF flag *is* an active one — clearing it would save the book straight
+    back onto Currently Reading. Both dates are clearable in the session editor,
+    where making a session active again is a legitimate edit.
+  - The pickers' ranges are **partial** (`...finish`, `start...`) rather than
+    `start...finish`, because an inverted `ClosedRange` traps at runtime. That
+    leaves the pair reachable in one order — clear the start, move the finish
+    back past it, set the start again — so the finish sheet clamps on
+    `.onChange(of: hasStart)`.
+  - `.buttonStyle(.borderless)` on the ✕/+ button is load-bearing: a Form row
+    containing a button otherwise makes the **whole row** its tap target,
+    picker included.
+  - **Style is `.compact`**, which is what `.automatic` resolves to in a Form on
+    iOS: the grey capsule that opens a calendar popover. The iOS SDK offers only
+    two alternatives — `.graphical` (an inline month) and `.wheel` (the classic
+    drum, the *only* style before iOS 14) — and both are **block controls
+    roughly 200pt tall**, so neither fits a row with a label and a button on it.
+    `.field` and `.stepperField` are macOS-only. Picking one of the tall ones
+    means giving up the one-row layout, not just changing a modifier.
+- **`LabeledContent` drops its content onto a second line when it stops
+  fitting**, and a `TextField`'s ideal width is the full width of its text — so
+  typing a long author name in the book editor pushed the whole value below
+  "Authors" and you lost sight of the caret. `AutomaticLabeledContentStyle` is
+  the **only** style the iOS SDK ships and it has no knob for this, so the layout
+  is replaced: `OneLineLabeledContentStyle` lays the row out as an `HStack`,
+  which can't wrap. Denied its ideal width, a single-line `TextField` scrolls
+  horizontally and follows the caret on its own — it's a `UITextField`
+  underneath. The label is `.fixedSize`d so the shrinking falls entirely on the
+  field rather than truncating "Authors" to "Auth…".
+  - Applied to `BookEditorSheet`'s `Form`, **not app-wide**. Settings uses
+    `LabeledContent` for read-only values like the backup folder's name, where
+    wrapping to a second line is the right answer.
 - **Nothing has pull-to-refresh, on purpose.** This device is the only thing
   that edits the library, so a refresh could only ever return what's already on
   screen. `.refreshable` was removed from both Home and Library; don't re-add it
   without something that originates changes elsewhere.
+- **Appearance goes through `UIWindow.overrideUserInterfaceStyle`, not
+  `.preferredColorScheme`.** `Appearance.apply` walks the connected scenes and
+  overrides the style on the window. Two failures got it there, both worth
+  knowing before anyone "simplifies" it back:
+  - **`.preferredColorScheme` is per-presentation, so a sheet doesn't follow it.**
+    Applied at the `WindowGroup` root it reaches sheets only *at the moment they
+    are presented*. Changing the setting repainted the whole app except the
+    Settings screen holding the control.
+  - **Applying it inside the sheet as well fixed Light and Dark but not Auto**,
+    and looked wrong doing it. `nil` means "state no preference", **not** "follow
+    the system" — so a view already on screen keeps whatever it was given, and
+    Dark → Auto in daylight left the sheet dark. `.unspecified` on the window
+    *is* a live relationship with the system, which is the thing SwiftUI can't
+    express here. The two mechanisms also repainted at visibly different speeds.
+  - **The cross-dissolve is explicit.** `UIView.transition(with: window, …)`
+    snapshots the window and fades, so the sheet and the content behind it cross
+    over as one image. The bare property change is abrupt. **0.5s**, chosen by
+    eye — slower than the 0.3 first tried, which still read as a jolt.
+  - Applied **unanimated** on launch (`.task`) — nothing to fade from — and
+    animated on change.
+  - `Appearance`'s raw values are persisted. Renaming a case reads as an unknown
+    value and silently drops the owner back to `.auto`.
+- **SwiftUI's `List` reorder has a press-and-hold you cannot shorten.** `.onMove`
+  gives real, native reordering, but the lift is slower than a `UITableView`'s
+  reorder control, which starts on touch-down. `onMove(perform:)` is the whole
+  public surface — no cadence, no hold duration, nothing. That's why Edit Home is
+  UIKit; see *Home is arranged, not fixed*. Worth knowing before promising
+  anything else in this app "feels like Mail".
 - **A `Button` inside a `NavigationLink` label never gets its own taps** — the
   link takes them. The Currently Reading card's "I'm finished" button is a
   **sibling** of the link, not nested inside it. This bites every time.
@@ -654,7 +855,9 @@ the folder has a plain folder icon, not the app's.**
   `SettingsView` now has **one** importer with a `pickTarget` saying which folder
   it's for. `pickTarget` is written only on a button tap and never cleared by the
   presentation binding, so it's still correct when the completion runs. The same
-  trap applies to sibling `.sheet` and `.alert`.
+  trap applies to sibling `.sheet` and `.alert` — which is why `HomeView` drives
+  Settings and Edit Home from **one `.sheet(item:)`** over a `SheetTarget` enum
+  rather than two `.sheet(isPresented:)`.
 - **Multi-statement getters get no implicit return.** A `switch` expression
   after a `let` needs an explicit `return switch …`.
 - **Top-level code only works in a file named `main.swift`** — this bites in
@@ -688,7 +891,16 @@ swiftc -swift-version 6 -o mdtest main.swift \
 # Backup folder: naming, listing, the guards, refusing the vault
 swiftc -swift-version 6 -o backuptest Shared/*.swift main.swift \
   HankReads/Services/{LibraryBackup,ObsidianVault}.swift
+
+# Home layout: normalisation, the JSON raw value, ticking, dragging
+swiftc -swift-version 6 -o layouttest Shared/*.swift \
+  HankReads/App/HomeLayout.swift main.swift
 ```
+
+**Top-level `check`/`equal` helpers that mutate a top-level counter must be
+`@MainActor`.** Top-level *statements* are MainActor-isolated under Swift 6 but
+top-level `func` declarations aren't, so the counters are isolated and the
+helpers aren't — every harness here hits this.
 
 The backup harness reaches the real `backUp` entry point, not just its helpers:
 `choose` tolerates a URL that isn't security-scoped, so a plain bookmark to a
@@ -749,6 +961,18 @@ scratch directory is a good enough stand-in for a picker grant.
   it on closing the app; and **restoring onto a second device** — a fresh install
   reading a backup written by another phone and adopting it. That last one is the
   entire point of the feature and it works.
+- *Home layout:* 80 checks. `default` is the old `Shelf.sections` exactly;
+  normalisation drops duplicates, appends missing cases and turns an empty order
+  into `allCases`; the JSON raw value round-trips through four shapes and is
+  stable between calls, with a set built in a different order encoding
+  identically; **a stored layout naming a shelf this build doesn't have still
+  decodes**, keeping the rest and appending the gap, and five kinds of garbage
+  return nil rather than a clever recovery. **The tick is one shelf at a time:**
+  for every shelf, toggling flips exactly that one, touches no other, never
+  reorders, and is its own inverse. **Every single-row drag in a four-row list**
+  (all 16) lands where `UITableView`'s post-move indices say it should, leaving
+  visibility untouched; a hidden shelf drags like any other and reappears where
+  it was dropped; and a malformed permutation is normalised rather than obeyed.
 - *App in the simulator:* builds and runs; Home renders the Currently Reading
   card, Finished and Want to Read shelves with real covers and correct shelf
   placement; search results render, including the **no-cover title-card
@@ -763,6 +987,12 @@ scratch directory is a good enough stand-in for a picker grant.
   split-button **dropdown menu**, all four sheets (finish / abandon / edit
   session / edit book), the **interactive `StarRating` drag**, pull-to-refresh,
   and the Library tab.
+  - **Edit Home is entirely in this category.** The tick is a SwiftUI `Button`
+    inside a `UIHostingConfiguration` cell in an editing table — controls in a
+    cell's content view keep working while a table edits, which is why the tick
+    isn't the table's business, but that's reasoning rather than evidence.
+    Ticking, dragging, and whether the drag actually feels like Mail all need a
+    real thumb.
 - **The Obsidian folder picker.** The parser, the title matching, and the
   read-only guarantee are covered headlessly, but choosing a vault needs a tap,
   and the harness runs against a scratch folder rather than real iCloud.

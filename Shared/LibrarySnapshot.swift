@@ -105,9 +105,6 @@ extension LibrarySnapshot {
         }
     }
 
-    mutating func apply(_ mutations: [Mutation]) {
-        for m in mutations { apply(m) }
-    }
 }
 
 /// How the library is written to disk — the local cache, and every backup file.

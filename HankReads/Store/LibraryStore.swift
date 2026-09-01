@@ -15,7 +15,11 @@ import Observation
 @MainActor
 @Observable
 final class LibraryStore {
-    private(set) var state: CachedState
+    /// Private, not `private(set)`. Settings used to read `state.outbox` to show
+    /// a pending-writes count; with that gone, `snapshot` is the only thing
+    /// anything outside needs, and narrowing this keeps the cache file's shape
+    /// an implementation detail.
+    private var state: CachedState
 
     private let cache: LocalCache
 

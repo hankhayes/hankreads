@@ -1,12 +1,26 @@
 import SwiftUI
 
-/// The landing screen: what you're reading right now, then the three shelves.
+/// The landing screen: the shelves the owner chose, in the order they chose.
 struct HomeView: View {
     /// Owned by `RootView` so adding a book can push straight to its details.
     @Binding var path: [UUID]
 
     @Environment(LibraryStore.self) private var store
-    @State private var showingSettings = false
+
+    /// **One `.sheet(item:)` for both screens, not two `.sheet(isPresented:)`.**
+    /// Sibling presentation modifiers in one hierarchy are the trap that made
+    /// "Choose backup folder…" silently do nothing in Settings — only the outer
+    /// one presents. Same shape as that fix.
+    @State private var sheet: SheetTarget?
+
+    private enum SheetTarget: String, Identifiable {
+        case settings, editHome
+        var id: String { rawValue }
+    }
+
+    /// Which shelves to draw and in what order. The same key `EditHomeView`
+    /// writes, so closing that sheet reveals a Home already rearranged.
+    @AppStorage(HomeLayout.storageKey) private var layout: HomeLayout = .default
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -29,13 +43,22 @@ struct HomeView: View {
             // which is what turned this into a clipped, tappable pill before.
             .toolbarTitleDisplayMode(.large)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    // Absent on an empty library, unlike the gear: with no
+                    // books, every shelf is empty and rearranging them changes
+                    // nothing you can see. Same rule as the dropdown menus —
+                    // never offer a control that does nothing.
+                    if !store.snapshot.books.isEmpty {
+                        Button("Edit") { sheet = .editHome }
+                    }
+                }
+
                 ToolbarItem(placement: .topBarTrailing) {
-                    // Deliberately outside the empty/populated branch: on a
-                    // fresh install there are no books *and* no server
-                    // configured, so the gear has to stay reachable to enter
-                    // one.
+                    // Deliberately outside the empty/populated branch: the
+                    // backup folder is worth setting up before there's anything
+                    // to back up, so the gear has to stay reachable.
                     Button {
-                        showingSettings = true
+                        sheet = .settings
                     } label: {
                         Image(systemName: "gearshape")
                     }
@@ -48,14 +71,51 @@ struct HomeView: View {
             // No `.refreshable`: this device is the only thing that edits the
             // library, so a pull-to-refresh could only ever return what's
             // already on screen.
-            .sheet(isPresented: $showingSettings) {
-                SettingsView()
+            .sheet(item: $sheet) { target in
+                switch target {
+                case .settings: SettingsView()
+                case .editHome: EditHomeView()
+                }
             }
         }
     }
 
+    /// The sections to draw: the owner's order, minus what they've hidden,
+    /// minus whatever has no books in it.
+    ///
+    /// **Emptiness still wins over visibility.** Ticking a shelf says "show this
+    /// when there's something in it", not "reserve a heading" — which is what
+    /// Home always did, and is why the edit screen prints each shelf's count.
+    private var sections: [Shelf] {
+        layout.visibleOrder.filter { !store.snapshot.books(on: $0).isEmpty }
+    }
+
     @ViewBuilder
     private var shelves: some View {
+        if sections.isEmpty {
+            // Only reachable by hiding everything — with books on the shelves,
+            // at least one section always has something in it.
+            NothingOnHomeView { sheet = .editHome }
+        } else {
+            ForEach(sections, id: \.self) { shelf in
+                if shelf == .currentlyReading {
+                    currentlyReading
+                } else {
+                    ShelfRow(shelf: shelf, books: store.snapshot.books(on: shelf))
+                }
+            }
+        }
+    }
+
+    /// The hero card(s), which is what Currently Reading renders as instead of
+    /// a `ShelfRow` — the one shelf with its own presentation. It can still be
+    /// moved and hidden like any other.
+    ///
+    /// Sorted by `snapshot.currentlyReading` (most recently started first)
+    /// rather than `books(on:)` (most recently added), which is the more useful
+    /// order for the one section you're actually in the middle of.
+    @ViewBuilder
+    private var currentlyReading: some View {
         let reading = store.snapshot.currentlyReading
         if !reading.isEmpty {
             // No section header: the card carries an "In progress" chip, which
@@ -81,13 +141,6 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal)
-        }
-
-        ForEach(Shelf.sections, id: \.self) { shelf in
-            let books = store.snapshot.books(on: shelf)
-            if !books.isEmpty {
-                ShelfRow(shelf: shelf, books: books)
-            }
         }
     }
 }
@@ -291,6 +344,24 @@ struct SectionHeader: View {
             Spacer()
         }
         .padding(.horizontal)
+    }
+}
+
+/// Shown when there *are* books but every shelf holding them is hidden — the
+/// one way to arrive at a blank Home. Without it the screen is simply empty,
+/// with nothing saying why or how to undo it.
+private struct NothingOnHomeView: View {
+    let edit: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Nothing on Home", systemImage: "square.stack.3d.up.slash")
+        } description: {
+            Text("Every shelf is hidden. Your books are all still in the Library tab.")
+        } actions: {
+            Button("Choose shelves", action: edit)
+        }
+        .frame(maxWidth: .infinity, minHeight: 420)
     }
 }
 

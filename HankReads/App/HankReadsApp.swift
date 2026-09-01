@@ -16,6 +16,8 @@ struct HankReadsApp: App {
     /// resolved bookmark for the whole app.
     @State private var backup = LibraryBackup()
 
+    @AppStorage(Appearance.storageKey) private var appearance: Appearance = .auto
+
     @Environment(\.scenePhase) private var scenePhase
 
     /// Sizes the shared URL cache before anything can make a request.
@@ -42,6 +44,13 @@ struct HankReadsApp: App {
                 .environment(store)
                 .environment(vault)
                 .environment(backup)
+                // Driven through the window rather than `.preferredColorScheme`
+                // — see `Appearance.apply`. One place, and sheets come with it.
+                //
+                // Unanimated on launch: there's nothing to cross-fade *from*,
+                // and the setting should simply already be true by first paint.
+                .task { Appearance.apply(appearance, animated: false) }
+                .onChange(of: appearance) { _, new in Appearance.apply(new) }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
