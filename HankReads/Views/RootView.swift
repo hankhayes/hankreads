@@ -24,6 +24,8 @@ import SwiftUI
 /// a tab-bar image**, so no view-level animation runs there. A `plus` that
 /// rotated 45° into an `xmark` was tried and simply snapped — see CLAUDE.md.
 struct RootView: View {
+    @Environment(LibraryStore.self) private var store
+
     @State private var selection: TabItem = .home
     /// Where to return to when search is dismissed or a book is added.
     @State private var lastBrowsedTab: TabItem = .home
@@ -34,16 +36,26 @@ struct RootView: View {
     @State private var homePath: [UUID] = []
     @State private var libraryPath: [UUID] = []
 
+    /// Library's filter, owned up here so Home's "See N more" can light a chip
+    /// on a screen it doesn't own. Its search text comes along for the ride —
+    /// see `showEverything`, which clears it.
+    @State private var libraryShelf: Shelf?
+    @State private var librarySearch = ""
+
     enum TabItem: Hashable { case home, library, search }
 
     var body: some View {
         TabView(selection: tabSelection) {
             Tab("Home", systemImage: "house.fill", value: TabItem.home) {
-                HomeView(path: $homePath)
+                HomeView(path: $homePath, showEverything: showEverything)
             }
 
             Tab("Library", systemImage: "books.vertical.fill", value: TabItem.library) {
-                LibraryView(path: $libraryPath)
+                LibraryView(
+                    path: $libraryPath,
+                    selectedShelf: $libraryShelf,
+                    searchText: $librarySearch
+                )
             }
 
             Tab("Search", systemImage: "magnifyingglass",
@@ -51,6 +63,31 @@ struct RootView: View {
                 SearchView(onClose: closeSearch, onAdded: openAddedBook)
             }
         }
+        // Above the tab bar and every sheet inside it — a status change can be
+        // raised from anywhere, including a sheet that dismisses itself in the
+        // same breath.
+        .statusHUD(from: store)
+    }
+
+    /// Home's "See N more": open Library showing exactly that shelf.
+    ///
+    /// Three things have to be cleared or set for the chip to actually be
+    /// *visible* on arrival, and missing any one lands you somewhere else
+    /// entirely:
+    ///
+    /// - **the navigation stack**, or the tab restores whatever book detail was
+    ///   pushed last and the list is never seen;
+    /// - **the search text**, which Library keeps between visits and would
+    ///   silently filter the shelf down;
+    /// - **`lastBrowsedTab`**, because this assigns `selection` directly rather
+    ///   than going through `tabSelection`, so closing search afterwards would
+    ///   otherwise return to Home.
+    private func showEverything(_ shelf: Shelf) {
+        libraryPath = []
+        librarySearch = ""
+        libraryShelf = shelf
+        lastBrowsedTab = .library
+        selection = .library
     }
 
     private func closeSearch() {

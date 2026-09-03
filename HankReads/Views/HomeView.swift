@@ -5,6 +5,11 @@ struct HomeView: View {
     /// Owned by `RootView` so adding a book can push straight to its details.
     @Binding var path: [UUID]
 
+    /// Hands a shelf to the Library tab — what "See N more" does. Lives in
+    /// `RootView` because it changes tabs and lights Library's chip, neither of
+    /// which Home can reach.
+    let showEverything: (Shelf) -> Void
+
     @Environment(LibraryStore.self) private var store
 
     /// **One `.sheet(item:)` for both screens, not two `.sheet(isPresented:)`.**
@@ -101,7 +106,9 @@ struct HomeView: View {
                 if shelf == .currentlyReading {
                     currentlyReading
                 } else {
-                    ShelfRow(shelf: shelf, books: store.snapshot.books(on: shelf))
+                    ShelfRow(shelf: shelf, content: store.snapshot.homeShelf(shelf)) {
+                        showEverything(shelf)
+                    }
                 }
             }
         }
@@ -274,22 +281,40 @@ private struct CurrentlyReadingCard: View {
     }
 }
 
-/// One horizontally scrolling shelf.
+/// One horizontally scrolling shelf, **capped at `Shelf.homeLimit` tiles**.
+///
+/// Past that the row ends in a button into Library rather than growing: a shelf
+/// of forty is faster to search than to scroll, and Library is already the
+/// screen with the search field and the chips.
+///
+/// The header still counts the *whole* shelf — see `HomeShelf`, which carries
+/// the total alongside the trimmed list precisely so the number by the title
+/// doesn't quietly become "10".
 private struct ShelfRow: View {
     let shelf: Shelf
-    let books: [Book]
+    let content: HomeShelf
+    let showEverything: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: shelf.title, count: books.count)
+            SectionHeader(title: shelf.title, count: content.total)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 16) {
-                    ForEach(books) { book in
+                    ForEach(content.books) { book in
                         NavigationLink(value: book.id) {
                             ShelfTile(book: book)
                         }
                         .buttonStyle(.plain)
+                        .bookContextMenu(bookID: book.id)
+                    }
+
+                    if content.overflow > 0 {
+                        SeeMoreTile(
+                            shelf: shelf,
+                            count: content.overflow,
+                            action: showEverything
+                        )
                     }
                 }
                 .padding(.horizontal)
@@ -304,7 +329,9 @@ private struct ShelfRow: View {
 private struct ShelfTile: View {
     let book: Book
 
-    private static let coverWidth: CGFloat = 92
+    // Not `private`: `SeeMoreTile` sizes itself off this so the two match, and
+    // a private member isn't visible to a sibling type even in the same file.
+    static let coverWidth: CGFloat = 92
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -324,6 +351,38 @@ private struct ShelfTile: View {
             }
         }
         .frame(width: Self.coverWidth, alignment: .leading)
+    }
+}
+
+/// The tile that ends an over-full shelf. Sized to a cover so the row keeps its
+/// rhythm, but deliberately *not* dressed as one — no artwork, no shadow — so
+/// it doesn't read as a book you own.
+private struct SeeMoreTile: View {
+    let shelf: Shelf
+    let count: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 10) {
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 17, weight: .semibold))
+                Text("See \(count) more")
+                    .font(.caption.weight(.medium))
+                    .multilineTextAlignment(.center)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .frame(
+                width: ShelfTile.coverWidth,
+                height: BookCover.height(forWidth: ShelfTile.coverWidth)
+            )
+            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        // The visible label reads fine beside its row on screen; out of that
+        // context — which is how VoiceOver meets it — it needs the shelf named.
+        .accessibilityLabel("See \(count) more in \(shelf.title)")
     }
 }
 

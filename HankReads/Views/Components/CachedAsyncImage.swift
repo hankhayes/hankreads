@@ -12,12 +12,24 @@ private final class ImageCache: @unchecked Sendable {
     private let cache = NSCache<NSURL, UIImage>()
 
     private init() {
-        // A big shelf plus an edition wall is well under this.
-        cache.countLimit = 300
+        // **Bounded by bytes, not by count.** An edition wall can be far bigger
+        // than a shelf — Pride and Prejudice has 989 editions with covers — and
+        // a count limit that fits them all would be an unbounded amount of
+        // memory, while one that doesn't would evict covers the user is still
+        // scrolling past. Decoded pixels are the thing that actually costs, so
+        // that's what's capped; `countLimit` stays only as a coarse backstop.
+        cache.countLimit = 1200
+        cache.totalCostLimit = 64 * 1024 * 1024
     }
 
     func get(_ url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
-    func set(_ image: UIImage, for url: URL) { cache.setObject(image, forKey: url as NSURL) }
+
+    func set(_ image: UIImage, for url: URL) {
+        // Decoded size, which is what a `UIImage` occupies once drawn — not the
+        // JPEG's byte count, which is roughly a tenth of it.
+        let pixels = image.size.width * image.scale * image.size.height * image.scale
+        cache.setObject(image, forKey: url as NSURL, cost: Int(pixels) * 4)
+    }
 }
 
 /// Drop-in replacement for `AsyncImage(url:content:placeholder:)` that keeps

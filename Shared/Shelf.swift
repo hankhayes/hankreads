@@ -18,6 +18,12 @@ enum Shelf: String, Codable, Sendable, CaseIterable, Hashable {
         }
     }
 
+    /// How many books a Home row draws before it defers to Library. Past this
+    /// the row ends in a "See N more" button that opens the Library tab with
+    /// this shelf's chip already lit — a sideways scroll of forty covers is a
+    /// worse way to find a book than the list that exists for exactly that.
+    static let homeLimit = 10
+
     // There was a `sections: [Shelf]` here, `[.finished, .wantToRead]`, fixing
     // what Home drew and in what order. It's a stored preference now —
     // `HomeLayout`, edited in `EditHomeView` — and `HomeLayout.default` is that
@@ -86,6 +92,34 @@ extension LibrarySnapshot {
         return matching.sorted { $0.dateAdded > $1.dateAdded }
     }
 
+    /// Library's list: the chip, then the search field, then A–Z.
+    ///
+    /// **A nil `shelf` means no filter, not no books.** That's what "no chip
+    /// lit" has to mean — otherwise the screen opens empty and every book is
+    /// hidden behind a tap.
+    ///
+    /// The chip goes through `books(on:)`, so it means exactly what the
+    /// identically-named section means on Home. That carries one deliberate
+    /// quirk: **Want to Read is a list, not a shelf**, so a finished book you've
+    /// put back on it answers to *both* those chips — and its row still badges
+    /// "Finished", because that's what it is.
+    func books(shelf: Shelf?, matching query: String) -> [Book] {
+        var matching = shelf.map { books(on: $0) } ?? books
+
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            matching = matching.filter {
+                $0.title.localizedCaseInsensitiveContains(trimmed)
+                    || $0.authorLine.localizedCaseInsensitiveContains(trimmed)
+            }
+        }
+
+        // `books(on:)` sorts by date added; Library wants A–Z.
+        return matching.sorted {
+            $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+        }
+    }
+
     /// Books with an active session — the Currently Reading card(s) at the top
     /// of Home. Most recently started first.
     var currentlyReading: [Book] {
@@ -127,5 +161,38 @@ extension LibrarySnapshot {
     /// the BookDetails button ("Start reading again").
     func hasHistory(_ bookID: UUID) -> Bool {
         sessions.contains { $0.bookID == bookID }
+    }
+}
+
+/// One Home shelf, already trimmed to what the row draws.
+///
+/// Home shows the first `Shelf.homeLimit` books and hands the rest to Library
+/// rather than scrolling forever sideways, so the row needs both halves: the
+/// books to draw, and how many it left behind for the "See N more" button.
+struct HomeShelf: Sendable {
+    var books: [Book]
+    /// Books on the shelf that Home isn't drawing. Zero when it fits.
+    var overflow: Int
+    /// The whole shelf's count — what the section header prints, so the number
+    /// beside the title stays the truth and not the number of tiles.
+    var total: Int
+
+    var isEmpty: Bool { books.isEmpty }
+}
+
+extension LibrarySnapshot {
+    /// What one Home row draws.
+    ///
+    /// Trimming happens here rather than in the view so the cut-off, the
+    /// remainder, and the header's count can be exercised headlessly — the
+    /// off-by-one between "10 shown" and "N more" is exactly the kind of thing
+    /// a simulator hides until a shelf hits eleven books.
+    func homeShelf(_ shelf: Shelf) -> HomeShelf {
+        let all = books(on: shelf)
+        return HomeShelf(
+            books: Array(all.prefix(Shelf.homeLimit)),
+            overflow: max(0, all.count - Shelf.homeLimit),
+            total: all.count
+        )
     }
 }

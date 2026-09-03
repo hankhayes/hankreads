@@ -25,6 +25,20 @@ final class LibraryStore {
 
     var snapshot: LibrarySnapshot { state.snapshot }
 
+    /// The last thing that happened, for the HUD to flash. Cleared by the HUD
+    /// once it's been shown — see `StatusHUD`.
+    ///
+    /// **Published from the store rather than raised at each button.** Every
+    /// status change already funnels through here, so this can't be forgotten
+    /// at a call site the way an `onTapGesture` that also shows a toast can.
+    private(set) var announcement: StatusAnnouncement?
+
+    func clearAnnouncement() { announcement = nil }
+
+    private func announce(_ text: String, _ symbol: String) {
+        announcement = StatusAnnouncement(text: text, symbol: symbol)
+    }
+
     init(cache: LocalCache = LocalCache()) {
         self.cache = cache
         // Load before the first frame so the app opens on real content rather
@@ -56,6 +70,7 @@ final class LibraryStore {
 
     func add(_ book: Book) {
         mutate(.upsertBook(book))
+        announce("Added to Library", "books.vertical.fill")
     }
 
     func update(_ book: Book) {
@@ -64,6 +79,7 @@ final class LibraryStore {
 
     func delete(_ book: Book) {
         mutate(.deleteBook(book.id))
+        announce("Removed", "trash.fill")
     }
 
     /// Puts a book on the to-read list, or takes it off — the dropdown's
@@ -79,6 +95,10 @@ final class LibraryStore {
         var updated = book
         updated.wantToRead = value
         mutate(.upsertBook(updated))
+        announce(
+            value ? "Want to Read" : "Off Your List",
+            value ? "bookmark.fill" : "bookmark.slash.fill"
+        )
     }
 
     // MARK: - Sessions
@@ -91,6 +111,7 @@ final class LibraryStore {
         updated.wantToRead = false
         mutate(.upsertBook(updated))
         mutate(.upsertSession(ReadingSession(bookID: book.id, startDate: Date())))
+        announce("Started Reading", "book.fill")
     }
 
     /// Undoes having started a book: drops the in-progress session and puts the
@@ -107,7 +128,10 @@ final class LibraryStore {
     func moveBackToWantToRead(_ book: Book) {
         guard let active = snapshot.activeSession(for: book.id) else { return }
         mutate(.deleteSession(active.id))
+        // Announced *after* `setWantToRead`, which raises one of its own — the
+        // last one set is the one shown, and this is the truer description.
         setWantToRead(book, true)
+        announce("Back on Your List", "arrow.uturn.backward")
     }
 
     /// Completes the active session. Rating and review are both optional, and
@@ -133,6 +157,7 @@ final class LibraryStore {
         updated.review = review?.isEmpty == true ? nil : review
         mutate(.upsertSession(updated))
         clearWantToRead(session.bookID)
+        announce("Finished", "checkmark.circle.fill")
     }
 
     /// Marks the active session abandoned, dated today.
@@ -155,6 +180,7 @@ final class LibraryStore {
         updated.didNotFinishReason = reason?.isEmpty == true ? nil : reason
         mutate(.upsertSession(updated))
         clearWantToRead(session.bookID)
+        announce("Set Aside", "pause.circle.fill")
     }
 
     /// Builds the session for "Already read" — a completed session for a book
@@ -183,4 +209,18 @@ final class LibraryStore {
         book.wantToRead = false
         mutate(.upsertBook(book))
     }
+}
+
+/// One line of "that worked" — what `StatusHUD` flashes after a status change.
+///
+/// **The `id` is what makes a repeat visible.** Doing the same thing twice
+/// produces two equal announcements, and without a fresh identity the HUD's
+/// task wouldn't restart and the second one would never appear.
+struct StatusAnnouncement: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let text: String
+    /// An SF Symbol name.
+    let symbol: String
+
+    static func == (a: StatusAnnouncement, b: StatusAnnouncement) -> Bool { a.id == b.id }
 }

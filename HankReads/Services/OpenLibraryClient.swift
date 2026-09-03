@@ -15,26 +15,51 @@ struct OpenLibraryClient: Sendable {
 
     /// Searches works (not editions) — one row per book, the way a person
     /// thinks about it. Picking the edition is a separate, deliberate step.
-    func search(_ query: String, limit: Int = 25) async throws -> [WorkResult] {
+    ///
+    /// **`language:` filters and re-titles.** `language=eng` keeps only works
+    /// with an English edition, which is most of the job. The rest is that a
+    /// work's `title` is its *original* title, so Dostoevsky still comes back as
+    /// Преступление и наказание — so when a language is chosen we also ask for
+    /// `editions`, a sub-query that Open Library filters by the same
+    /// `language=`, and take the title and cover from the edition it returns.
+    /// Verified live: that field gives "Crime and Punishment" for the work above.
+    func search(
+        _ query: String,
+        language: SearchLanguage = .any,
+        limit: Int = 25
+    ) async throws -> [WorkResult] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
+        // Ask only for what we render. The unfiltered response is enormous.
+        var fields = [
+            "key", "title", "author_name", "first_publish_year",
+            "cover_i", "edition_count", "number_of_pages_median",
+        ]
         var components = URLComponents(
             url: Self.base.appending(path: "search.json"),
             resolvingAgainstBaseURL: false
         )!
-        components.queryItems = [
+        var items: [URLQueryItem] = [
             .init(name: "q", value: trimmed),
             .init(name: "limit", value: String(limit)),
-            // Ask only for what we render. The unfiltered response is enormous.
-            .init(name: "fields", value: [
-                "key", "title", "author_name", "first_publish_year",
-                "cover_i", "edition_count", "number_of_pages_median",
-            ].joined(separator: ",")),
         ]
 
+        if let code = language.code {
+            items.append(.init(name: "language", value: code))
+            // `editions` has to be listed *as well as* its sub-fields — asking
+            // for `editions.title` alone returns no `editions` object at all,
+            // and `editions.*` isn't a thing. Verified against the live API.
+            fields += [
+                "editions", "editions.title", "editions.cover_i", "editions.language",
+            ]
+        }
+
+        items.append(.init(name: "fields", value: fields.joined(separator: ",")))
+        components.queryItems = items
+
         let response: SearchResponse = try await get(components.url!)
-        return response.docs.filter { !$0.title.isEmpty }
+        return response.docs.filter { !$0.displayTitle.isEmpty }
     }
 
     // MARK: - Work detail (the blurb)
@@ -49,27 +74,194 @@ struct OpenLibraryClient: Sendable {
     // MARK: - Editions (the cover picker)
 
     /// Every published edition of a work, ordered for a wall of covers:
-    /// **covered first**, then **English**, then newest.
+    /// **covered first**, then **in your language**, then newest.
     ///
-    /// Language is a *sort* key, not a filter — a work's editions are often
-    /// mostly translations (Blood Meridian: 37 editions, most non-English), and
-    /// sorting by year alone buries the edition you actually own. Foreign
-    /// editions still appear, just lower down.
-    func editions(workKey: String, limit: Int = 50) async throws -> [Edition] {
+    /// Sorting here, not filtering — the caller filters, because it's the one
+    /// that can offer a way back. **This endpoint ignores `language=`**: asking
+    /// `/editions.json?language=eng` still returns 1,179 editions with German
+    /// ones near the top, verified live. So the whole language question is
+    /// settled on our side of the wire, out of the first `limit` records.
+    ///
+    /// The preference exists because sorting by year alone buries the edition
+    /// you actually own — Blood Meridian has 37 editions, most of them
+    /// translations, and the top hit was the Catalan one.
+    ///
+    /// **Paged and filtered, because the raw first page is mostly junk.**
+    ///
+    /// Print-on-demand reprints are dropped unless they carry a cover — see
+    /// `Edition.isPrintOnDemand`. On Crime and Punishment that turns the first
+    /// 50 records from *7 covers and 43 blank title cards* into 40 real
+    /// editions, and across the whole work removes 552 of 1,179.
+    ///
+    /// **There is no server-side lever, so the page is deliberately large.**
+    /// `?sort=new` returns a byte-identical response, there's no "has cover"
+    /// filter, `fields=` is ignored (144 KB vs 143 KB, same keys), and the
+    /// search API's editions sub-query caps at one document. Scanning more
+    /// records is the only way to find more covers, and it's nearly free:
+    /// measured on the same work, **50 records take 2.9 s and 35 KB, 200 take
+    /// 3.6 s and 143 KB** — +0.65 s for twice the editions and three times the
+    /// covers (81 kept / 20 covered, against 40 / 7). 400 doubles the wait
+    /// again for +31 editions, so 200 is where it stops paying.
+    func editions(
+        workKey: String,
+        language: SearchLanguage = .any,
+        limit: Int = 200,
+        offset: Int = 0
+    ) async throws -> EditionPage {
         var components = URLComponents(
             url: Self.base.appending(path: "\(trimKey(workKey))/editions.json"),
             resolvingAgainstBaseURL: false
         )!
-        components.queryItems = [.init(name: "limit", value: String(limit))]
+        components.queryItems = [
+            .init(name: "limit", value: String(limit)),
+            .init(name: "offset", value: String(offset)),
+        ]
 
         let response: EditionsResponse = try await get(components.url!)
-        return response.entries
-            .map(Edition.init(entry:))
-            .sorted { a, b in
-                if (a.coverID != nil) != (b.coverID != nil) { return a.coverID != nil }
-                if a.isEnglish != b.isEnglish { return a.isEnglish }
-                return (a.publishYear ?? 0) > (b.publishYear ?? 0)
+        let scanned = response.entries.map(Edition.init(entry:))
+        let kept = scanned.filter { !$0.isPrintOnDemand || $0.coverID != nil }
+
+        return EditionPage(
+            editions: Self.sorted(kept, language: language),
+            total: response.size,
+            scanned: scanned.count
+        )
+    }
+
+    /// Every remaining edition of a work, fetched as **one fan-out**.
+    ///
+    /// The first page tells us `total`, so every page after it can be asked for
+    /// at once — which is what makes taking the whole catalogue affordable.
+    /// Measured on Pride and Prejudice, 4,041 records in five requests:
+    /// **6.9 s one after another, 3.1 s together.** The wall-clock cost stops
+    /// depending on how many editions a book has and becomes one round trip.
+    /// (`limit` is capped at 1,000 — 2,000 returns HTTP 422 — so even the
+    /// biggest work is five requests.)
+    ///
+    /// **Best-effort, and deliberately not `throws`.** This runs behind a wall
+    /// of covers that's already on screen; one page failing must degrade to a
+    /// slightly smaller wall, never to an error page. What it reports instead
+    /// is how far it got.
+    func remainingEditions(
+        workKey: String,
+        language: SearchLanguage = .any,
+        from offset: Int,
+        total: Int,
+        pageSize: Int = 1000
+    ) async -> EditionFanout {
+        let offsets = Array(stride(from: offset, to: total, by: pageSize))
+        guard !offsets.isEmpty else { return EditionFanout(editions: [], scanned: offset, failures: 0) }
+
+        var pages: [Int: EditionPage] = [:]
+        await withTaskGroup(of: (Int, EditionPage?).self) { group in
+            for start in offsets {
+                group.addTask {
+                    (start, try? await editions(
+                        workKey: workKey, language: language,
+                        limit: pageSize, offset: start
+                    ))
+                }
             }
+            for await (start, page) in group { pages[start] = page }
+        }
+
+        // **Only the contiguous prefix counts as scanned.** Pages that arrived
+        // after a gap are still kept — they're perfectly good editions — but a
+        // retry has to resume from the hole, not from past it, or the missing
+        // records are missing for good.
+        var reached = offset
+        for start in offsets {
+            guard let page = pages[start] else { break }
+            reached = start + page.scanned
+            // Only the last page is short, so a short one means the end.
+            if page.scanned < pageSize {
+                reached = total
+                break
+            }
+        }
+
+        return EditionFanout(
+            editions: offsets.compactMap { pages[$0] }.flatMap(\.editions),
+            scanned: reached,
+            failures: offsets.count - pages.count
+        )
+    }
+
+    /// What a fan-out came back with.
+    struct EditionFanout: Sendable {
+        /// Every edition that arrived, from all pages that succeeded.
+        let editions: [Edition]
+        /// How far the **contiguous** run of successful pages reached. Equals
+        /// `total` when nothing failed, which is what retires the Load more
+        /// button.
+        let scanned: Int
+        /// Pages that didn't arrive. Non-zero means the wall is incomplete and
+        /// the button should stay.
+        let failures: Int
+    }
+
+    /// One page of a work's editions, and how many there are in total.
+    struct EditionPage: Sendable {
+        /// What survived the print-on-demand filter, sorted.
+        let editions: [Edition]
+        /// The server's count for the whole work, not this page — the number
+        /// the picker subtracts from to say how many more it could fetch.
+        let total: Int
+        /// Records this page consumed, **before** filtering. This and not
+        /// `editions.count` is the next request's offset: paging by what
+        /// survived would re-read the records that didn't.
+        let scanned: Int
+    }
+
+    /// Adds newly-arrived editions **without moving anything already on
+    /// screen.**
+    ///
+    /// Re-sorting the whole wall is correct but it's visible: covers that
+    /// arrive with the fan-out slide into the middle of the block you're
+    /// looking at and everything shuffles a second after the screen opens. So
+    /// this keeps `shown` in exactly the order it's already drawn in and puts
+    /// each newcomer at the **end of its own block** instead.
+    ///
+    /// **The split is has-a-cover and nothing else**, so a new cover goes at the
+    /// end of the covers and a new title card at the end of the title cards.
+    /// Every tile already drawn keeps its exact position — which banding by
+    /// language too would *not* achieve, since a newly-arrived English cover
+    /// would then displace a foreign cover you can already see.
+    ///
+    /// The price is a seam: within the covers, the language ordering restarts
+    /// where the new ones begin. That's a couple of tiles out of order in a
+    /// band of covers, against every cover on screen jumping. Worth it.
+    ///
+    /// `fresh` is assumed already deduped against `shown`.
+    static func appending(
+        _ fresh: [Edition],
+        to shown: [Edition],
+        language: SearchLanguage
+    ) -> [Edition] {
+        let arriving = sorted(fresh, language: language)
+        let covered = { (edition: Edition) in edition.coverID != nil }
+
+        return shown.filter(covered) + arriving.filter(covered)
+             + shown.filter { !covered($0) } + arriving.filter { !covered($0) }
+    }
+
+    /// **Exposed because pages have to be arranged after they're joined**, not
+    /// merely appended: a page-two edition with a cover belongs ahead of a
+    /// page-one edition without one, and sorting each page on its own would
+    /// leave the wall in blocks. This is the full sort, for the first load;
+    /// `appending(_:to:language:)` is the one to use once there's a wall up.
+    static func sorted(_ editions: [Edition], language: SearchLanguage) -> [Edition] {
+        // With nothing chosen the old rule stands: English floats up, because
+        // *something* has to or the Catalan edition wins on year.
+        let preferred = language == .any ? .english : language
+
+        return editions.sorted { a, b in
+            if (a.coverID != nil) != (b.coverID != nil) { return a.coverID != nil }
+            let aPreferred = preferred.includes(a.language)
+            let bPreferred = preferred.includes(b.language)
+            if aPreferred != bPreferred { return aPreferred }
+            return (a.publishYear ?? 0) > (b.publishYear ?? 0)
+        }
     }
 
     // MARK: - Transport
@@ -130,9 +322,12 @@ extension OpenLibraryClient {
         /// Work-level median, used as the page-count fallback when the chosen
         /// edition doesn't carry its own (which is common).
         let medianPages: Int?
+        /// Present only when the search was filtered to a language: the best
+        /// edition in it, and how many there are. Nil for an unfiltered search.
+        let match: LanguageMatch?
 
         private enum CodingKeys: String, CodingKey {
-            case key, title
+            case key, title, editions
             case authors = "author_name"
             case firstPublishYear = "first_publish_year"
             case coverID = "cover_i"
@@ -149,11 +344,75 @@ extension OpenLibraryClient {
             coverID = Edition.validCover(try? c.decode(Int.self, forKey: .coverID))
             editionCount = (try? c.decode(Int.self, forKey: .editionCount)) ?? 0
             medianPages = try? c.decode(Int.self, forKey: .medianPages)
+            match = (try? c.decode(EditionMatches.self, forKey: .editions))
+                .map(LanguageMatch.init(matches:))
         }
 
         var authorLine: String {
             authors.isEmpty ? "Unknown author" : authors.joined(separator: ", ")
         }
+
+        /// **Everything on screen reads these three, not the raw fields.** A
+        /// work's own title and cover are its original-language ones, which for
+        /// a translated book is exactly what the language filter was set to
+        /// avoid seeing. Each falls back to the work when the matched edition
+        /// has nothing to offer — many edition records carry no cover, and an
+        /// unfiltered search has no match at all.
+        var displayTitle: String {
+            let matched = match?.title ?? ""
+            return matched.isEmpty ? title : matched
+        }
+
+        var displayCoverID: Int? { match?.coverID ?? coverID }
+
+        /// Filtered, this is editions *in that language* — 877 of Crime and
+        /// Punishment's 1,179 — which is the number that matches what the
+        /// picker will show you.
+        var displayEditionCount: Int { match?.editionCount ?? editionCount }
+    }
+
+    /// The edition Open Library picked out of the language-filtered sub-query.
+    struct LanguageMatch: Sendable, Hashable {
+        let title: String?
+        let coverID: Int?
+        let editionCount: Int
+
+        fileprivate init(matches: EditionMatches) {
+            title = matches.docs.first?.title
+            coverID = Edition.validCover(matches.docs.first?.coverID)
+            editionCount = matches.numFound
+        }
+    }
+
+    /// The shape of the `editions` sub-object: a miniature search response
+    /// nested inside each work.
+    fileprivate struct EditionMatches: Decodable {
+        let numFound: Int
+        let docs: [Doc]
+
+        struct Doc: Decodable {
+            let title: String?
+            let coverID: Int?
+
+            private enum CodingKeys: String, CodingKey {
+                case title
+                case coverID = "cover_i"
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                title = try? c.decode(String.self, forKey: .title)
+                coverID = try? c.decode(Int.self, forKey: .coverID)
+            }
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            numFound = (try? c.decode(Int.self, forKey: .numFound)) ?? 0
+            docs = (try? c.decode([Doc].self, forKey: .docs)) ?? []
+        }
+
+        private enum CodingKeys: String, CodingKey { case numFound, docs }
     }
 
     private struct SearchResponse: Decodable {
@@ -221,10 +480,25 @@ extension OpenLibraryClient {
                 .split(separator: "/").last.map(String.init)
         }
 
-        /// Editions with no recorded language count as English — being wrong
-        /// here only nudges sort order, and unlabelled editions are usually
-        /// English in practice.
-        var isEnglish: Bool { language == nil || language == "eng" }
+        /// A print-on-demand reprint of a public-domain text.
+        ///
+        /// **These are half the catalogue for an old classic and they're
+        /// almost all empty.** Counted across every one of Crime and
+        /// Punishment's 1,179 editions: Independently Published 303, CreateSpace
+        /// 258 — **48% of the work, with ten covers between them.** They carry
+        /// no cover, no page count and no useful publisher, so they're 43 of the
+        /// first 50 tiles on the wall and none of them is a book anyone owns.
+        ///
+        /// Matched case-insensitively because both spellings appear
+        /// (`Createspace Independent Publishing Platform`, ×4;
+        /// `Independently published`, ×3). A bare "Independent Publishing"
+        /// (×1) is deliberately **not** matched — too generic to risk against a
+        /// real imprint.
+        var isPrintOnDemand: Bool {
+            guard let publisher = publisher?.lowercased() else { return false }
+            return publisher.contains("independently published")
+                || publisher.contains("createspace")
+        }
 
         /// **Open Library uses `-1` as a "no cover" sentinel** inside `covers`,
         /// sometimes alongside real ids (e.g. `[14247175, -1]`). Requesting
@@ -294,12 +568,52 @@ extension OpenLibraryClient {
 
     private struct EditionsResponse: Decodable {
         let entries: [EditionEntry]
+        /// The work's whole edition count, not this page's. Absent on some
+        /// responses, in which case what we were sent is all there is.
+        let size: Int
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            entries = try c.decode([EditionEntry].self, forKey: .entries)
+            size = (try? c.decode(Int.self, forKey: .size)) ?? entries.count
+        }
+
+        private enum CodingKeys: String, CodingKey { case entries, size }
     }
 }
 
 // MARK: - Assembling a Book
 
 extension OpenLibraryClient {
+    /// Points a book already on the shelf at a different edition.
+    ///
+    /// **Returns a mutated copy, never a fresh `Book`.** The `id` carrying over
+    /// is what keeps everything: reading sessions are stored separately and
+    /// keyed by book id, so they aren't touched here at all, and `dateAdded`,
+    /// `wantToRead` and the shelf derived from those sessions come along
+    /// untouched for the same reason.
+    ///
+    /// **The title and the blurb are deliberately not edition fields here.** The
+    /// menu item says *Change cover*, the title is how you find the book on your
+    /// shelf, and both are editable on their own sheet — silently replacing an
+    /// edited title with some reprint's is the one way this could lose
+    /// something. What does move is what the edition genuinely determines: the
+    /// cover, the edition key, and the publisher, date, page count and ISBN
+    /// printed alongside it, which would otherwise be describing a different
+    /// book from the one on screen.
+    static func changingEdition(of book: Book, to edition: Edition) -> Book {
+        var updated = book
+        updated.coverID = edition.coverID
+        updated.editionKey = edition.key
+        updated.publisher = edition.publisher
+        updated.publishedDate = edition.publishDate
+        updated.isbn = edition.isbn
+        // Per-edition page counts are sparse (Demon Copperhead: 3 of 11), and
+        // keeping the one the book already had beats blanking it.
+        updated.pageCount = edition.pageCount ?? book.pageCount
+        return updated
+    }
+
     /// Combines a work, a chosen edition, and the blurb into a shelf-ready
     /// `Book`, filling each field from the most specific source that has it.
     static func makeBook(
@@ -308,7 +622,7 @@ extension OpenLibraryClient {
         blurb: String?
     ) -> Book {
         Book(
-            title: edition?.title.isEmpty == false ? edition!.title : work.title,
+            title: edition?.title.isEmpty == false ? edition!.title : work.displayTitle,
             authors: work.authors,
             publishedDate: edition?.publishDate ?? work.firstPublishYear.map(String.init),
             publisher: edition?.publisher,
@@ -317,7 +631,7 @@ extension OpenLibraryClient {
             // The chosen edition's own count is best; the work-level median is
             // the fallback, since most editions don't carry one.
             pageCount: edition?.pageCount ?? work.medianPages,
-            coverID: edition?.coverID ?? work.coverID,
+            coverID: edition?.coverID ?? work.displayCoverID,
             workKey: work.key,
             editionKey: edition?.key
         )

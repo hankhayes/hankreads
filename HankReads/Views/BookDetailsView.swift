@@ -14,6 +14,7 @@ struct BookDetailsView: View {
 
     @State private var editingSession: ReadingSession?
     @State private var editingBook = false
+    @State private var changingCover = false
     @State private var confirmingDelete = false
     @State private var note: ObsidianVault.Note?
 
@@ -40,6 +41,18 @@ struct BookDetailsView: View {
                         } label: {
                             Label("Edit details", systemImage: "pencil")
                         }
+                        // Hidden rather than disabled when there's no work key:
+                        // a book added through the picker's load-error path, or
+                        // restored from an old backup, has no work to list
+                        // editions of, and a permanently greyed row is just a
+                        // question with no answer.
+                        if book?.workKey != nil {
+                            Button {
+                                changingCover = true
+                            } label: {
+                                Label("Change cover", systemImage: "photo")
+                            }
+                        }
                         Button(role: .destructive) {
                             confirmingDelete = true
                         } label: {
@@ -54,6 +67,18 @@ struct BookDetailsView: View {
         .sheet(item: $editingSession) { SessionEditorSheet(session: $0) }
         .sheet(isPresented: $editingBook) {
             if let book { BookEditorSheet(book: book) }
+        }
+        // The picker brings its own title and Cancel button but not a stack —
+        // in the add flow it's pushed onto search's. Presented here, it needs
+        // one of its own.
+        .sheet(isPresented: $changingCover) {
+            if let book {
+                NavigationStack {
+                    EditionPickerView(purpose: .change(book)) { _ in
+                        changingCover = false
+                    }
+                }
+            }
         }
         // An `alert`, not a `confirmationDialog`: centred on screen rather than
         // slid up from the bottom edge, matching the edition picker's

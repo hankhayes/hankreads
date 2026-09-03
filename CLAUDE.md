@@ -254,6 +254,7 @@ Three endpoints:
 
 ```
 GET /search.json?q=…&fields=…        → works (one row per book)
+    …&language=eng&fields=…,editions → filtered, and titled in that language
 GET /works/<id>.json                 → the blurb
 GET /works/<id>/editions.json        → every edition — this is the cover picker
 ```
@@ -271,10 +272,182 @@ GET /works/<id>/editions.json        → every edition — this is the cover pic
 - **Every edition field is decoded with `try?`.** Open Library's edition records
   are inconsistent; one surprising field must degrade to nil rather than throw
   away the whole edition. (Same lesson as `library`'s hikerAPI decoder.)
-- **Editions sort covered → English → newest.** Language is a *sort* key, not a
-  filter. Sorting by year alone surfaces translations first — Blood Meridian has
-  37 editions and the top hit was the Catalan one. Editions with **no** recorded
-  language count as English; being wrong there only nudges order.
+- **Editions sort covered → your language → newest**, and the *picker* filters
+  on top of that. Sorting by year alone surfaces translations first — Blood
+  Meridian has 37 editions and the top hit was the Catalan one. With **Any
+  language** chosen there's nothing to prefer, so the old rule stands and
+  English floats up regardless.
+- **`/editions.json` ignores `language=`.** Verified live: asking for
+  `?language=eng` on Crime and Punishment still returns all 1,179 with a German
+  edition second. Every language decision about editions is made on our side of
+  the wire, out of the records we hold.
+- **A missing cover is really missing — don't go looking for it.** Measured on
+  12 coverless editions of Crime and Punishment: the edition's *own* record has
+  no `covers` either, and both `covers.openlibrary.org/b/olid/<key>-M.jpg` and
+  `/b/isbn/<isbn>-M.jpg` return **404** with `?default=false`. There is nothing
+  to fetch. (And those two routes are **rate-limited to 100 requests per IP per
+  5 minutes**, unlike `/b/id/<coverID>` which we use — so they'd be a bad
+  fallback even if they worked.)
+- **A cover can still appear once a book is added, and that's `makeBook`.** It
+  fills `coverID: edition?.coverID ?? work.displayCoverID`, so choosing an
+  edition with no artwork saves the book with the *work's* cover — the matched
+  English edition's, when a language filter is on. Proven end to end with
+  `OL62259428M`: title card in the picker, cover `12622046` in the library. It
+  looks like a bug and isn't; the picker is simply more honest than the shelf.
+
+### Why the cover wall goes thin, measured
+
+Crime and Punishment's 1,179 editions, all of them fetched and counted:
+
+| publisher | editions | with covers |
+|---|---|---|
+| Independently Published | 303 | 3 |
+| CreateSpace | 258 + 4 | 4 |
+| Oxford University Press | 13 | 5 |
+| Modern Library | 12 | 6 |
+| Penguin Books | 10 | 6 |
+
+**Those two are 48% of the work, with ten covers between them.** 397 distinct
+publishers share the remainder. Overall **228 of 1,179 have covers (19.3%)**.
+
+This is a property of long-public-domain classics, not of the API. Cover rate in
+the first 50 records: Demon Copperhead 11/11, The Road 49/50, Normal People
+25/27, Project Hail Mary 25/32, Blood Meridian 25/37, Pride and Prejudice 23/50,
+Crime and Punishment **7/50**.
+
+### What the picker does about it
+
+**1. Print-on-demand reprints are dropped unless they carry a cover.**
+`Edition.isPrintOnDemand` matches `independently published` or `createspace`,
+case-insensitively — both spellings occur (`Createspace…` ×4,
+`Independently published` ×3). A bare **"Independent Publishing" (×1) is
+deliberately not matched**: too generic to risk against a real imprint. The
+filter is in the client, so nothing downstream has to know about it.
+
+**2. The page is 200 records, not 50.** There is no server-side lever to do
+better: `?sort=new` returns a byte-identical response, there's no "has cover"
+filter, **`fields=` is ignored** (144 KB vs 143 KB, same keys), and the search
+API's `editions` sub-query caps at one document per work (`editions.limit`,
+`editions.rows`, `edition.limit` all ignored). Scanning more records is the only
+move, and it's cheap — measured on Crime and Punishment:
+
+| limit | time | payload | kept | with covers |
+|---|---|---|---|---|
+| 50 | 2.9 s | 35 KB | 40 | 7 |
+| **200** | **3.6 s** | **143 KB** | **81** | **20** |
+| 400 | 5.8 s | 287 KB | 112 | 28 |
+
++0.65 s doubles the editions and triples the covers; 400 doubles the wait again
+for +31. Books with fewer editions than the limit are unaffected — a work
+returns what it has.
+
+**3. Then it takes the entire catalogue, as one fan-out.** `total` comes back
+with the first page, so every remaining page can be requested *at once* —
+`remainingEditions(workKey:language:from:total:)` and a `withTaskGroup`. That's
+what makes "all of it" affordable: the wall-clock cost stops depending on how
+many editions a book has and becomes one round trip.
+
+Measured through `URLSession`, whole works, first page already drawn:
+
+| work | records | requests | fan-out | editions | covers |
+|---|---|---|---|---|---|
+| Crime and Punishment | 1,179 | 2 | **2.0 s** | 627 | 228 |
+| Pride and Prejudice | 4,041 | 5 | **2.1 s** | 1,756 | 989 |
+
+Sequentially the second one is 6.9 s, so the fan-out is the whole trick. Nothing
+in the catalogue is bigger — Hamlet 2,377, Frankenstein 2,188, Gatsby 1,180,
+Sherlock 1,133, Moby Dick 1,116, Odyssey 1,064 — and **`limit` is capped at
+1,000** (2,000 → HTTP 422), so five requests is the worst case. CPU is free:
+filtering and sorting all 1,756 takes 10 ms.
+
+The costs are bytes and covers, both real: **3 MB** for the biggest work, and a
+989-tile wall whose images are lazy but numerous — which is why the image cache
+is bounded by decoded bytes rather than count (see `CachedAsyncImage`).
+
+**`remainingEditions` doesn't `throw`, deliberately.** It runs behind a wall
+that's already on screen, so a failed page degrades to a slightly smaller wall,
+never an error page. It reports `failures` and how far the **contiguous** run of
+successful pages reached — editions from beyond a gap are kept, but `scanned`
+stops at the hole so a retry resumes there instead of past it. That retry is the
+only thing the button is still for.
+
+- **`EditionPage.scanned` is the next offset, never `editions.count`.** The
+  filter throws most records away; paging by survivors would re-read the
+  dropped ones forever. Verified — offsetting by kept editions demonstrably
+  re-reads page one.
+- **Two arrangement functions, and using the wrong one is visible.**
+  `sorted(_:language:)` is the full sort and is for the *first* load.
+  `appending(_:to:language:)` is for everything after, and it **must not move a
+  tile that's already drawn** — re-sorting the whole wall makes covers from the
+  fan-out slide into the middle of what you're looking at a second after the
+  screen opens.
+  - It splits on **has-a-cover and nothing else**: new covers go at the end of
+    the covers, new title cards at the end of the title cards. Banding by
+    language as well was tried and rejected — a newly-arrived English cover then
+    displaces a foreign cover already on screen, which is the exact thing being
+    avoided.
+  - The price is a seam: language ordering restarts where the new covers begin.
+    A couple of tiles out of order against every cover jumping.
+  - Plain `shown + fresh` is not an option either: that puts new covers below
+    the title cards.
+- Pages are deduped by key before joining. The catalogue is live, so a record
+  can in principle cross a page boundary between requests, and `ForEach` over
+  duplicate ids is a broken grid.
+- The picker loads in **two phases**: 200 records for a wall in about a second,
+  then the fan-out behind it. Waiting for all 4,041 before drawing anything
+  would put a spinner on exactly the books that most need a cover wall.
+
+## Searching in a language (added 2026-08-31)
+
+An unfiltered search for a translated classic is mostly translations, so search
+carries a language, defaulting to **English**. It's a toolbar menu on the search
+screen, stored under `searchLanguage`, and it does three separate things.
+
+**1. It filters the works.** `search.json?…&language=eng` keeps only works with
+an English edition — "crime and punishment" drops from 3,771 to 3,130.
+
+**2. It re-titles them, which is the half that isn't obvious.** A work's `title`
+is its *original* title, so filtering to English still put
+*Преступление и наказание* at the top of the results. Asking for the `editions`
+field adds a sub-query that Open Library **filters by the same `language=`**, and
+its first hit gives a title and cover in that language — "Crime and Punishment".
+`WorkResult.displayTitle` / `displayCoverID` / `displayEditionCount` are what
+every screen reads; each falls back to the work's own field, so an unfiltered
+search behaves exactly as it did before. **Only the display fields changed** —
+`title` still holds the work's own.
+
+- **`editions` has to be listed *as well as* its sub-fields.**
+  `fields=key,title,editions.title` returns **no `editions` object at all**, and
+  `editions.*` isn't a thing. It must be
+  `…,editions,editions.title,editions.cover_i,editions.language`. Verified live.
+- The filtered count is genuinely different — 877 English editions of 1,179 —
+  and it's the one shown, because it's the number that matches the picker.
+
+**3. It filters the cover wall**, since that's where a thousand foreign editions
+actually pile up. Two softenings, both deliberate: an empty filter falls back to
+showing everything (we hold 50 of up to 1,179 records, so a work can pass the
+search filter with nothing matching in the batch), and a **Show all** button
+appears whenever the filter is hiding something.
+
+**Codes are MARC bibliographic — `ger` not `deu`, `fre` not `fra`.** That's what
+Open Library files editions under and what `language=` expects. Names are **not**
+hand-written: `Locale.localizedString(forLanguageCode:)` resolves the
+bibliographic forms correctly (checked: `fre`→French, `ger`→German, `dut`→Dutch,
+`chi`→Chinese) and localizes for free, which is also why the menu sorts at
+runtime rather than in declaration order.
+
+**An unlabelled edition counts as English and nothing else.** Roughly half of a
+popular work's edition records carry no language (24 of Crime and Punishment's
+first 50) and they're overwhelmingly English; dropping them would empty the
+picker for the one language this app is mostly used in, and claiming them for
+Russian would fill it with noise. `SearchLanguage.includes(_:)` is the single
+home of that rule — the old `Edition.isEnglish` was folded into it.
+
+**Unset must decode to English, not `.any`.** `.any`'s raw value is `""`, so
+`UserDefaults.string(forKey:) ?? ""` would turn the filter off on a fresh
+install. `BookSearchModel.init` uses `.flatMap(SearchLanguage.init(rawValue:))
+?? .default` instead. The model is also the only writer: it persists on set, and
+`EditionPickerView`'s `@AppStorage` observes the defaults store and follows.
 
 ### Adding a book you already have
 
@@ -296,6 +469,170 @@ edition by definition. Missing ids never match: a book added through the picker'
 load-error path has neither, and two unknowns aren't evidence.
 `books(inWork:)` decides the second, and returns nothing for a nil work key
 rather than matching every other book that also lacks one.
+
+### Change cover (added 2026-09-01)
+
+A book's ⋯ menu can swap the edition it's on. **The same screen does it** —
+`EditionPickerView.Purpose` is `.add(WorkResult)` or `.change(Book)`. The wall
+is identical either way (same request, filter, fan-out, arrangement), so only
+the header, the bottom button and what it commits differ. Duplicate checking is
+skipped entirely while changing: there's one book either way.
+
+**`changingEdition(of:to:)` is the contract, and it lives next to `makeBook`**
+rather than in the view, so it can be tested without a simulator.
+
+- **Kept:** `id` — which is what makes sessions survive, since they're stored
+  separately and keyed by book id, so this code never touches them — plus
+  `dateAdded`, `wantToRead`, `authors`, `workKey`, and the shelf those derive.
+- **Kept deliberately:** the **title** and the **blurb**. The menu says *Change
+  cover*, the title is how you find the book on your shelf, and both are
+  editable on their own sheet. Replacing an edited title with some reprint's is
+  the one way this could lose something.
+- **Changed:** cover, edition key, publisher, published date, ISBN — the facts
+  the edition actually determines, which would otherwise describe a different
+  printing from the one on screen. A missing publisher/date/ISBN **clears**
+  rather than keeps, for that reason.
+- **Page count is the exception**: it falls back to the one the book had, since
+  per-edition counts are sparse (Demon Copperhead: 3 of 11) and blanking a real
+  number to honour an empty record is a bad trade.
+
+Screen details: the wall opens with the book's **current** edition selected, and
+because that record may only turn up with the fan-out, the merge selects it when
+it lands — but never over a tile already tapped (`userPicked`). The button reads
+*Current Edition*, disabled, until you pick another. The menu row is **hidden,
+not disabled**, when `workKey` is nil (a book added through the picker's
+load-error path has none), and `load` still reports it rather than spinning.
+Presented as a sheet it needs its own `NavigationStack` and its own Cancel — in
+the add flow it's pushed onto search's stack and has neither.
+
+## Library's filter chips (added 2026-09-02)
+
+A horizontally scrolling row of shelf chips under the search field. It's an
+**ordinary first row of the `List`**, so it scrolls away with the large title
+rather than pinning — a `Section` header would pin, which is why it isn't one.
+
+Each chip is a `Toggle` wearing **`ChipToggleStyle`**: black on grey, inverting
+to white on black when lit. It began as the stock `.toggleStyle(.button)`, which
+picks its fill and label colours from the tint and can't produce that pair. The
+`Toggle` is kept rather than dropped to a `Button` so the row still reports an
+on/off state to VoiceOver, and the colours are **semantic** — `.primary` against
+`.systemBackground` — so they invert in dark mode instead of painting a black
+chip onto a black screen.
+
+### Two APIs that look right and aren't — don't re-try either
+
+- **`.safeAreaBar(edge: .top)`** (iOS 26) was built first and **breaks against a
+  large navigation title.** Its bar material paints *over* the large title — the
+  word "Library" appears to sit behind glass — and the top safe-area inset
+  changes as the title collapses, so the bar resizes mid-scroll, the scroll view
+  adjusts its content inset to match, and the list **stutters on the way back up
+  and can't settle at the top.** A `.plain` list pins section headers by itself,
+  which gets the same pinned bar with nobody touching the safe area, and leaves
+  the large title collapsing normally.
+- **`.searchScopes`** is the wrong shape: a **segmented** picker — doesn't
+  scroll, and four titles this long won't fit one phone width — and *every*
+  `SearchScopeActivation` (`.automatic`, `.onTextEntry`, `.onSearchPresentation`)
+  only shows it **while search is active**, where these have to be there always.
+
+The row sits above the empty-result view too, so a filter matching nothing still
+leaves the chips on screen to switch off. It carries `.listRowInsets(EdgeInsets())`
+to go full-bleed and needs no background of its own, since nothing slides under it.
+
+**Its height comes from `.environment(\.defaultMinListRowHeight, 0)`, not from
+padding.** A plain list row has a ~44pt floor whatever it contains, so trimming
+the chips' own padding did nothing until that floor was lifted — worth knowing
+before reaching for padding again. Set on the whole list, which is safe here: a
+book row is as tall as its 44pt-wide cover, and both empty states carry explicit
+`minHeight`s. Chip type size is set once inside `ChipToggleStyle`; an outer
+`.font` on the toggle used to fight the control size and was the other half of
+the height.
+
+### The filtering itself
+
+`LibrarySnapshot.books(shelf:matching:)`, in `Shared/` so it's harnessable.
+
+- **Single-select**: lighting a chip unlights whichever was lit, and tapping the
+  lit one clears it. A **nil `shelf` means everything, not nothing** — that's
+  what "no chip lit" must mean; the other reading opens Library empty with every
+  book hidden behind a tap. There is deliberately **no "All" chip** — unlighting
+  the current one already means all, and a chip that clears its neighbours
+  rather than joining them behaves unlike every other chip in the row.
+- The chip goes through `books(on:)`, so it means what the identically-named
+  section means on Home.
+- Search composes on top (AND), matching title or author line.
+- Re-sorted A–Z after filtering, since `books(on:)` sorts by date added.
+
+**Want to Read is a list, not a shelf** (see `isOnToReadList`), so a finished
+book put back on it answers to *both* those chips while its row still badges
+"Finished". That's the app's existing semantics, not a bug in this screen.
+
+## Long-press menus on books (added 2026-09-03)
+
+Long-pressing a shelf tile on Home, or a row in Library, opens everything the
+split button offers: its **primary action**, a rule, then the **alternates** from
+its chevron. Two `Section`s draw that rule — a menu separates its own sections,
+so a `Divider()` would be second-guessing it.
+
+**Not on the Currently Reading card**, whose action button is already beside the
+cover.
+
+**The option logic was lifted out of `BookActionButton` into `BookActions.swift`
+rather than copied.** `BookAction` decides what a book offers, `BookActionOption`
+holds the labels, and `LibraryStore.perform(_:on:)` carries one out. The rules in
+`alternates` are subtle enough — queued-vs-history, and why each case excludes
+the other's option — that a second derivation would have been the wrong one.
+
+- **`perform` returns a `BookActionOutcome`, it doesn't present.** Two of the
+  eight options write nothing and open a sheet instead, and the split button and
+  the long-press menu host their sheets in different places. Returning
+  `.finish` / `.abandon` / `.done` / `.unavailable` is what lets them share.
+- **`.sheet` inside `contextMenu` content never presents** — that content is
+  rendered in the system's own preview context and torn down as the menu closes.
+  `BookContextMenu` keeps the state and hangs both sheets off the row instead.
+- The menu is built **at open time from the live snapshot**, not captured, so it
+  can't offer to start a book that's already open.
+- `.unavailable` exists for a menu acted on after the book moved underneath it.
+- Options carry a `symbol` **only for this menu** — a context menu reads as
+  unfinished without icons, while the chevron dropdown shows labels alone.
+
+## The status HUD (added 2026-09-03)
+
+The little glass square that flashes "Started Reading" and fades out.
+
+**There is no system component for this, and that was checked, not assumed.**
+The box it imitates — volume, AirPods connecting, Music's "Added to Library" —
+is Apple's own and has never been public. The iOS 26.2 SwiftUI interface has
+**nothing** named Toast, HUD, Banner, Transient, Ephemeral or Notification, and
+TipKit's `TipView` is a different thing (feature discovery, dismissed by hand,
+persisted as seen). Don't go looking again.
+
+**The material, though, is real API.** `.glassEffect(_:in:)` and `Glass`
+(`.regular` / `.clear` / `.identity`, with `.tint()` and `.interactive()`) are
+public in iOS 26, so `StatusHUD` wears genuine Liquid Glass rather than a
+`.ultraThinMaterial` impression of it.
+
+### How it's wired
+
+- **The store raises it, not the buttons.** Every status change already funnels
+  through `LibraryStore`, so `announcement` is set there — it can't be forgotten
+  at a call site the way a toast hung off an `onTapGesture` can. Covered: add,
+  delete, start, move back, finish, abandon, and both directions of
+  `setWantToRead`.
+- **`moveBackToWantToRead` announces *after* the `setWantToRead` it calls**, so
+  the outer, truer description is the one left standing. Reversing those two
+  lines silently changes what the HUD says.
+- **`StatusAnnouncement.id` is why a repeat is visible.** Two identical changes
+  produce equal text, and without a fresh identity the HUD's `.task(id:)`
+  wouldn't restart and the second would never appear. `==` compares the id for
+  exactly that reason.
+- **Mounted once, on `RootView`**, above the tab bar and every sheet inside it —
+  a change can be raised from a sheet that dismisses itself in the same breath,
+  and the HUD must outlive it.
+- The HUD clears the announcement itself after 1.4s. It is **not persisted**: it
+  describes a moment, not the library, so a relaunch opens quiet.
+- VoiceOver gets `UIAccessibility.post(notification: .announcement,)` — a view
+  this short-lived can't be found by swiping to it. (`AccessibilityNotification`
+  isn't in the SwiftUI interface; the UIKit call is.)
 
 ## Obsidian notes (read-only)
 
@@ -529,8 +866,9 @@ the folder has a plain folder icon, not the app's.**
   - `Shelf.swift` — the derived shelf + snapshot queries.
   - `LibrarySnapshot.swift` — wire format, `Mutation`, `apply`, `WireFormat`
     (ISO-8601 on both ends — a mismatch here silently corrupts every timestamp).
-- `HankReads/Services/OpenLibraryClient.swift` — search, editions, blurb, and
-  `makeBook`, which fills each field from the most specific source that has it.
+- `HankReads/Services/OpenLibraryClient.swift` — search, editions, blurb,
+  `makeBook`, which fills each field from the most specific source that has it,
+  and `changingEdition(of:to:)`, which decides what a cover swap keeps.
 - `HankReads/Services/LocalCache.swift` — the on-device library file.
 - `HankReads/Services/ObsidianVault.swift` — the picker grant, the bookmark, and
   finding a note by title. **Read-only, permanently.**
@@ -544,11 +882,51 @@ the folder has a plain folder icon, not the app's.**
 - `HankReads/App/HomeLayout.swift` — which shelves Home draws and in what order.
   Same deal as `Appearance`: a **device preference in `UserDefaults`**, not
   library data, so it isn't in the backup file and doesn't follow a restore.
+- `HankReads/App/SearchLanguage.swift` — the language you search in. Another
+  `UserDefaults` preference; MARC codes and the rule for unlabelled editions.
 - `HankReads/Views/` — `RootView` (tab bar), `HomeView`, `EditHomeView` (**the
   one UIKit screen** — a `UITableView` for its reorder feel), `SearchView`, `EditionPickerView`, `BookDetailsView`, `SessionSheets` (finish /
-  abandon / edit session / edit book), `LibraryView` (placeholder),
+  abandon / edit session / edit book), `LibraryView` (search + shelf chips),
   `SettingsView`, `RestoreBackupView` (picking a backup file),
   `Components/{BookCover,StarRating}`.
+
+## Home shelves stop at ten (added 2026-09-03)
+
+A `ShelfRow` draws at most **`Shelf.homeLimit`** (10) tiles. Past that the row
+ends in a **"See N more"** tile that switches to the Library tab with that
+shelf's chip already lit. A shelf of forty is faster to search than to scroll
+sideways, and Library is already the screen with the field and the chips.
+
+- **The trimming is `LibrarySnapshot.homeShelf(_:)`, in `Shared/`**, returning a
+  `HomeShelf` of `books` / `overflow` / `total` — not a `prefix(10)` in the view,
+  so the cut-off and the remainder are harnessable. An off-by-one here is
+  invisible until a shelf reaches eleven.
+- **The section header counts `total`, not the tiles.** The number beside the
+  title is how many books are on the shelf; quietly capping it at 10 would be a
+  lie the row itself contradicts.
+- **Currently Reading is uncapped** — it renders as hero cards, not a horizontal
+  row, so there's no end of a scroll to put a button at. If it ever needs one it
+  needs a different design, not this one.
+- The tile is sized to a cover (`ShelfTile.coverWidth`, now non-`private` so
+  `SeeMoreTile` can match it) but deliberately **isn't dressed as one** — no
+  artwork, no shadow — so it doesn't read as a book you own. VoiceOver gets the
+  shelf named in the label, since out of the row's context "See 13 more" says
+  nothing.
+
+### Getting there needs three things, not one
+
+`RootView.showEverything(_:)` owns it, because changing tabs and lighting
+Library's chip are both outside Home's reach. **Library's `selectedShelf` and
+`searchText` are `@Binding`s from `RootView`**, not its own `@State`, for this.
+Missing any of the three lands you somewhere else entirely:
+
+- **`libraryPath = []`** — otherwise the tab restores whatever book detail was
+  pushed last and the list is never seen.
+- **`librarySearch = ""`** — Library keeps its query between visits, so a
+  leftover search silently filters the shelf you just asked for.
+- **`lastBrowsedTab = .library`** — this assigns `selection` directly rather
+  than going through `tabSelection`, so closing search afterwards would
+  otherwise return to Home.
 
 ## Home is arranged, not fixed (added 2026-08-31)
 
@@ -895,6 +1273,27 @@ swiftc -swift-version 6 -o backuptest Shared/*.swift main.swift \
 # Home layout: normalisation, the JSON raw value, ticking, dragging
 swiftc -swift-version 6 -o layouttest Shared/*.swift \
   HankReads/App/HomeLayout.swift main.swift
+
+# Search language: codes, names, the display fallbacks, and the live filter
+swiftc -swift-version 6 -o langtest main.swift Shared/Book.swift \
+  HankReads/App/SearchLanguage.swift HankReads/Services/OpenLibraryClient.swift
+
+# Library chips, search composing with them, and Home's ten-per-shelf cap
+swiftc -swift-version 6 -o filtertest main.swift Shared/*.swift
+
+# Book actions: what each state offers, and what performing one does
+swiftc -swift-version 6 -o actiontest main.swift Shared/*.swift \
+  HankReads/Services/LocalCache.swift HankReads/Store/LibraryStore.swift \
+  HankReads/Views/Components/BookActions.swift
+
+# Status HUD: which action announces what, and that a repeat is a new one
+swiftc -swift-version 6 -o hudtest main.swift Shared/*.swift \
+  HankReads/Services/LocalCache.swift HankReads/Store/LibraryStore.swift
+
+# Change cover: what the swap keeps, and sessions surviving it through the store
+swiftc -swift-version 6 -o covertest main.swift Shared/*.swift \
+  HankReads/App/SearchLanguage.swift HankReads/Store/LibraryStore.swift \
+  HankReads/Services/{LocalCache,OpenLibraryClient}.swift
 ```
 
 **Top-level `check`/`equal` helpers that mutate a top-level counter must be
@@ -973,6 +1372,101 @@ scratch directory is a good enough stand-in for a picker grant.
   (all 16) lands where `UITableView`'s post-move indices say it should, leaving
   visibility untouched; a hidden shelf drags like any other and reappears where
   it was dropped; and a malformed permutation is normalised rather than obeyed.
+- *Search language and edition paging:* 171 checks. Codes are the bibliographic ones and every one
+  round-trips; `""` decodes to `.any`, which is why unset can't fall back to it;
+  an unknown code returns nil. Names come from `Locale` and **not one falls back
+  to its bare code**; the menu holds every language once with "Any language"
+  first and the rest sorted by name. `includes` proven both ways: English claims
+  unlabelled editions, **Russian doesn't**, and English is the only language
+  that does. Display fallbacks against hand-built docs: matched title and cover
+  win, a match with no cover / no title / no editions falls back to the work's
+  rather than blanking, the `-1` sentinel is rejected inside the match too, and
+  `makeBook` with no edition is titled in your language. **Live:** unfiltered,
+  the Dostoevsky work comes back titled in Russian — the thing being fixed —
+  and under `.english` the same work is titled *Crime and Punishment* with a
+  count lower than its 1,179 but still over 100; a Dutch search returns Dutch
+  matches; editions come back identically for any preference but in a
+  **different order**, covered ahead of coverless and preferred language ahead
+  of the rest, with non-English editions provably present in the raw batch (so
+  the picker's filter has something to do). **Print-on-demand:** all four
+  spellings that occur in the 1,179 records match, a bare "Independent
+  Publishing" and seven real imprints don't, and an edition with no publisher
+  doesn't. **Paging:** a page scans its limit and keeps fewer than it scanned
+  (200 → 81, 20 covered), no coverless print-on-demand edition survives while
+  covered ones do, `total` reports the work's 1,179; a second page doesn't
+  overlap the first — and **offsetting by kept editions instead of `scanned`
+  provably re-reads page one**. Joined and re-sorted the wall loses nothing,
+  duplicates nothing, and keeps every cover ahead of every title card, which
+  **appending alone provably wouldn't** since page two contributes covers (81/20
+  then 31/8). An offset past the end returns empty *and* scans zero, so the
+  picker's loop stops. On Demon Copperhead one page is the whole work, nothing
+  is filtered, and no button is drawn. **The fan-out** takes Crime and
+  Punishment's whole 1,179 records in 2.0 s and Pride and Prejudice's 4,041 in
+  2.1 s — one round trip either way — with no batch failing, `scanned` landing
+  exactly on `total` (which is what retires the button), every edition unique,
+  the print-on-demand rule still holding across the whole work, covers still
+  leading the wall, and **exactly the 627 editions / 228 covers and 1,756 / 989
+  the offline census counted**. Asking past the end fetches nothing, reports no
+  failure, and leaves `scanned` alone. **`appending`** keeps every drawn tile at
+  its exact index against a hand-built wall, puts new covers after all drawn
+  covers and still ahead of every title card, doesn't let a new English cover
+  displace a drawn foreign one (the rejected two-key banding *would* have), is a
+  no-op for an empty batch, and reduces to `sorted` on an empty wall. Live, the
+  same holds against Crime and Punishment: every cover from the first page keeps
+  its position and the 208 that arrive go in behind them.
+- *Library filter chips and Home's cap:* 65 checks, against a snapshot holding one book per
+  shelf plus the two awkward ones — a finished book put back on the to-read
+  list, and one never opened whose `wantToRead` flag is already cleared.
+  (`wantToRead` in those fixtures mirrors what `LibraryStore` actually leaves
+  behind, since it clears the flag when a session starts — getting that wrong
+  is what made the first run fail.) **No chip lit returns every book, A–Z**;
+  each chip returns exactly its shelf; **Want to Read returns the list**, so the
+  re-read book answers to two different chips and the chips' counts sum to more
+  books than exist — correct, since they overlap rather than partition — while
+  between them still reaching every book and inventing none. Search matches
+  title and author, case-insensitively and on partials, composes within a chip,
+  and whitespace isn't a search. An empty library, and an empty chip in a
+  non-empty one, both yield nothing rather than falling back to everything.
+  **Home's ten-per-shelf cap** on a 23-book shelf: ten tiles and thirteen more,
+  shown + overflow summing to the shelf with nothing dropped between them, the
+  header still reading 23, and the ten being the *front* of `books(on:)`
+  (newest-added first). The boundary is pinned in both directions — 9 and 10
+  draw no button, 11 draws one for exactly one book, 0 is empty rather than a
+  lone button — and every shelf's chip provably reaches at least what its row
+  was hiding, including the 23 the trimmed row didn't draw. A leftover search
+  would have shown 1 of those 23, which is what `showEverything` clears.
+- *Book actions:* 55 checks. Every option has a label **and** a symbol (a blank
+  either side draws an empty menu row). All four states pin what they offer:
+  never-opened → start / "Already read"; reading → finish / the two ways out;
+  finished → read again / queue it; finished-and-queued → read again / *unqueue*
+  rather than offering to queue it twice. Across all four, the primary is never
+  repeated among the alternates, there are no duplicates, and the list is
+  **never empty** — a chevron opening a blank menu is a dead control. Through
+  the real store: "Already read" asks for the finish sheet on the right book,
+  with no start date and a finish date, and **writes nothing**; "Did not finish"
+  asks for the abandon sheet and also writes nothing, so cancelling leaves the
+  book reading; starting and moving back apply outright. Acting on a stale menu
+  is `.unavailable` — finishing or abandoning with no active session, anything
+  on a deleted book — and a deleted book's menu still builds rather than
+  trapping.
+- *Status HUD:* 16 checks, through the real store. Each of the eight actions
+  raises the announcement it should and nothing announces before anything
+  happens; **`moveBackToWantToRead` beats the `setWantToRead` it calls**; the
+  HUD can clear it; a repeat of the same action produces the same words with a
+  **different id**, which is what `==` compares and what makes the second flash
+  appear; every announcement names a symbol; and a store reopened from the same
+  file has the books but **announces nothing**.
+- *Change cover:* 36 checks. Field by field, the swap **keeps** the id,
+  `dateAdded`, `wantToRead`, authors, work key, blurb, and the title even when
+  the new edition has a different one; it **changes** cover, edition key,
+  publisher, date, ISBN and page count. A sparse edition record clears
+  publisher/date/ISBN but **keeps the old page count**; a `covers: [-1]` record
+  sets no cover; re-applying an edition is idempotent and switching back
+  restores the original exactly. **Through the real store on a scratch cache:**
+  a book with a finished session (rating 4.5, a review, a finish date) and a
+  second active one keeps both across the swap — same session ids, same rating,
+  same review, same shelf, still one book — and all of it **reloads from disk**
+  with the new cover and the sessions intact.
 - *App in the simulator:* builds and runs; Home renders the Currently Reading
   card, Finished and Want to Read shelves with real covers and correct shelf
   placement; search results render, including the **no-cover title-card
@@ -986,13 +1480,32 @@ scratch directory is a good enough stand-in for a picker grant.
   the app at them. Untapped: the tab-bar "+" interception, the BookDetails
   split-button **dropdown menu**, all four sheets (finish / abandon / edit
   session / edit book), the **interactive `StarRating` drag**, pull-to-refresh,
-  and the Library tab.
+  the **long-press menus** (the options are covered headlessly, but the press
+  itself, the system's preview of the tile, and whether the sheets present from
+  a Library row are all eyes-only),
+  the **status HUD** (its logic is covered headlessly, but the glass, the
+  bounce, the 1.4s dwell and whether it lands over sheets are all eyes-only),
+  and the Library tab — including its **filter chips**, whose logic is covered
+  headlessly but whose placement, `.toggleStyle` selected state,
+  and sideways scroll all need a thumb. The scroll behaviour especially: the
+  first attempt at this bar broke scrolling in a way no harness would have
+  caught.
   - **Edit Home is entirely in this category.** The tick is a SwiftUI `Button`
     inside a `UIHostingConfiguration` cell in an editing table — controls in a
     cell's content view keep working while a table edits, which is why the tick
     isn't the table's business, but that's reasoning rather than evidence.
     Ticking, dragging, and whether the drag actually feels like Mail all need a
     real thumb.
+  - **The language menu, the picker's Show all, and Load more editions.** The
+    filtering, the paging and the API behind them are covered headlessly and end
+    to end, but opening the menu, whether the language button crowds "Add a
+    Book" and Cancel in the bar, the re-selection when hiding a language hides
+    the selected edition, and how the wall re-sorting under you *feels* on a
+    Load more, are all taps.
+  - **Change cover.** What the swap does to the data is covered headlessly and
+    through the real store, but opening the ⋯ menu, the sheet's own Cancel, the
+    *Current Edition* disabled state, and whether the book's own edition is
+    actually found and selected on a real work all need a thumb.
 - **The Obsidian folder picker.** The parser, the title matching, and the
   read-only guarantee are covered headlessly, but choosing a vault needs a tap,
   and the harness runs against a scratch folder rather than real iCloud.
@@ -1092,9 +1605,8 @@ the Retired section.
 
 ## Roadmap (not yet built)
 
-- **The Library tab** — a placeholder by design ("we'll work on this later").
-  It's currently a plain searchable A–Z list so the tab isn't dead; sorting,
-  filtering by shelf, and grouping are the obvious next steps.
+- **The Library tab** — still short of a design. It searches, filters by shelf
+  (see below) and sorts A–Z; **sorting options and grouping** are what's left.
 - **Reading progress** — a current-page field on the active session, which is
   the most obvious thing the spec leaves out.
 - **Barcode scanning** to add a book by pointing the camera at its ISBN.

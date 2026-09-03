@@ -16,6 +16,28 @@ final class BookSearchModel {
         }
     }
 
+    /// The language filter, and the **only** thing that writes it — the edition
+    /// picker reads the same key through `@AppStorage`, which observes the
+    /// defaults store and so sees a change made here.
+    ///
+    /// It lives on the model rather than in `@AppStorage` on the view because
+    /// the search that has to be re-run when it changes is here.
+    var language: SearchLanguage {
+        didSet {
+            guard language != oldValue else { return }
+            UserDefaults.standard.set(language.rawValue, forKey: SearchLanguage.storageKey)
+            // No debounce: a menu pick is one deliberate act, not typing.
+            scheduleSearch(debounced: false)
+        }
+    }
+
+    init() {
+        // Unset must mean English, not "any" — `?? ""` would decode to `.any`
+        // and quietly turn the filter off on a fresh install.
+        language = UserDefaults.standard.string(forKey: SearchLanguage.storageKey)
+            .flatMap(SearchLanguage.init(rawValue:)) ?? .default
+    }
+
     private(set) var results: [OpenLibraryClient.WorkResult] = []
     private(set) var isSearching = false
     private(set) var errorMessage: String?
@@ -29,6 +51,9 @@ final class BookSearchModel {
     /// Search is a **tab**, not a sheet, so this model outlives closing it —
     /// without an explicit reset the next visit reopens on the last query and
     /// its stale results.
+    ///
+    /// **`language` is deliberately not reset.** It's a preference, not part of
+    /// a query — clearing it would mean re-picking English on every search.
     func reset() {
         searchTask?.cancel()
         searchTask = nil
@@ -39,7 +64,7 @@ final class BookSearchModel {
         isSearching = false
     }
 
-    private func scheduleSearch() {
+    private func scheduleSearch(debounced: Bool = true) {
         searchTask?.cancel()
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -52,15 +77,17 @@ final class BookSearchModel {
         }
 
         searchTask = Task {
-            // Let typing settle before hitting the network.
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
+            if debounced {
+                // Let typing settle before hitting the network.
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+            }
 
             isSearching = true
             defer { isSearching = false }
 
             do {
-                let found = try await client.search(trimmed)
+                let found = try await client.search(trimmed, language: language)
                 guard !Task.isCancelled else { return }
                 results = found
                 errorMessage = nil
@@ -137,9 +164,10 @@ struct SearchView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Cancel") { cancel() }
                 }
+                ToolbarItem(placement: .topBarTrailing) { languageMenu }
             }
             .navigationDestination(for: OpenLibraryClient.WorkResult.self) { work in
-                EditionPickerView(work: work) { bookID in
+                EditionPickerView(purpose: .add(work)) { bookID in
                     // Leave first, then tear down: popping the picker while
                     // it's still on screen would animate a pop the user sees
                     // on the way out.
@@ -188,6 +216,27 @@ struct SearchView: View {
     private func leave() {
         fieldFocused = false
         onClose()
+    }
+
+    /// Which language you're searching in.
+    ///
+    /// **Labelled with the language, not just a globe.** A filter that silently
+    /// drops most of the catalogue has to say so on the screen it's filtering —
+    /// an icon alone would mean opening the menu to find out why a book isn't
+    /// showing up. A `Picker` inside a `Menu` is the system's own list-with-a-
+    /// checkmark, so there's nothing to draw by hand.
+    private var languageMenu: some View {
+        Menu {
+            Picker("Language", selection: $model.language) {
+                ForEach(SearchLanguage.menuOrder, id: \.self) { language in
+                    Text(language.title).tag(language)
+                }
+            }
+        } label: {
+            Label(model.language.buttonTitle, systemImage: "globe")
+                .labelStyle(.titleAndIcon)
+        }
+        .accessibilityLabel("Search language")
     }
 
     private var searchField: some View {
@@ -254,16 +303,19 @@ private struct SearchResultRow: View {
     let work: OpenLibraryClient.WorkResult
 
     var body: some View {
+        // `display…` throughout: with a language chosen these are the matching
+        // edition's title and cover, so an English search shows "Crime and
+        // Punishment" rather than the work's own Преступление и наказание.
         HStack(alignment: .top, spacing: 12) {
             BookCover(
-                coverID: work.coverID,
-                title: work.title,
+                coverID: work.displayCoverID,
+                title: work.displayTitle,
                 authors: work.authorLine,
                 width: 48
             )
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(work.title)
+                Text(work.displayTitle)
                     .font(.subheadline.weight(.medium))
                     .lineLimit(2)
                 Text(work.authorLine)
@@ -275,9 +327,9 @@ private struct SearchResultRow: View {
                     if let year = work.firstPublishYear {
                         Text(String(year))
                     }
-                    if work.editionCount > 1 {
+                    if work.displayEditionCount > 1 {
                         Text("·")
-                        Text("\(work.editionCount) editions")
+                        Text("\(work.displayEditionCount) editions")
                     }
                 }
                 .font(.caption2)
