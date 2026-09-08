@@ -349,7 +349,7 @@ extension OpenLibraryClient {
         }
 
         var authorLine: String {
-            authors.isEmpty ? "Unknown author" : authors.joined(separator: ", ")
+            authors.isEmpty ? Book.unknownAuthor : authors.joined(separator: ", ")
         }
 
         /// **Everything on screen reads these three, not the raw fields.** A
@@ -622,7 +622,11 @@ extension OpenLibraryClient {
         blurb: String?
     ) -> Book {
         Book(
-            title: edition?.title.isEmpty == false ? edition!.title : work.displayTitle,
+            // **The one place a title is normalised** — see `TitleCase`. Search
+            // results keep the API's own casing; what lands on the shelf gets
+            // "The origins of totalitarianism" fixed on the way in.
+            title: (edition?.title.isEmpty == false ? edition!.title : work.displayTitle)
+                .titleCased,
             authors: work.authors,
             publishedDate: edition?.publishDate ?? work.firstPublishYear.map(String.init),
             publisher: edition?.publisher,

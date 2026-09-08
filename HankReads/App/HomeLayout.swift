@@ -82,7 +82,8 @@ struct HomeLayout: Equatable, Sendable {
     /// gave up on. That stops being a rule here and becomes a default: it's
     /// still off, but it's one tick away.
     static let `default` = HomeLayout(
-        order: [.currentlyReading, .finished, .wantToRead, .didNotFinish],
+        order: [.currentlyReading, .finished, .wantToRead, .didNotFinish,
+                .owned, .unowned],
         visible: [.currentlyReading, .finished, .wantToRead]
     )
 
@@ -90,6 +91,18 @@ struct HomeLayout: Equatable, Sendable {
     /// it. Both hold `@AppStorage` on this key, which is what makes an edit show
     /// up on Home behind the sheet rather than on the next launch.
     static let storageKey = "homeLayout"
+
+    /// **Spelled out, not synthesised.** A `RawRepresentable` whose `RawValue`
+    /// is `Equatable` gets a free `==` from the standard library, and that
+    /// operator — not a memberwise one — is what satisfies an `Equatable`
+    /// conformance declared alongside it. Equality was therefore string
+    /// comparison of the encoded JSON, which made it only as stable as
+    /// `JSONEncoder`'s key order (see `rawValue`). Two identical layouts
+    /// compared unequal about a quarter of the time; the layout harness caught
+    /// it, intermittently, which is exactly how this kind of bug shows up.
+    static func == (a: HomeLayout, b: HomeLayout) -> Bool {
+        a.order == b.order && a.visible == b.visible
+    }
 }
 
 /// **The `RawValue` is JSON**, because that's what `@AppStorage` can hold: it
@@ -126,7 +139,15 @@ extension HomeLayout: RawRepresentable {
             order: order.map(\.rawValue),
             visible: visibleOrder.map(\.rawValue)
         )
-        guard let data = try? JSONEncoder().encode(stored),
+        // **`.sortedKeys` is load-bearing.** `JSONEncoder` does not otherwise
+        // promise key order, and it genuinely varies run to run — the same
+        // layout encoding as `{"order":…,"visible":…}` one moment and the
+        // reverse the next. That churns `@AppStorage` (this string is compared
+        // to decide whether to write) and, before the explicit `==` above, made
+        // equality itself unstable.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(stored),
               let json = String(data: data, encoding: .utf8)
         else { return "" }
         return json

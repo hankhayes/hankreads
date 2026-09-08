@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Home and Library as tabs, plus **search as a search-role tab** — which iOS 26
-/// renders as its own button detached from the tab bar capsule.
+/// Home and Library as tabs, plus **adding a book as a search-role tab** —
+/// which iOS 26 renders as its own button detached from the tab bar capsule.
 ///
 /// ## Why `role: .search`
 ///
@@ -17,12 +17,27 @@ import SwiftUI
 /// was tried first and needed hard-coded offsets to line up with a floating bar
 /// the system positions itself — this needs none.
 ///
-/// ## Why the icon is static
+/// ## Why it's a plus, and why there's no second button
 ///
-/// A magnifying glass says what the button does on its own, so it doesn't need
-/// to change state. That's just as well: **a tab item's label is rasterized into
-/// a tab-bar image**, so no view-level animation runs there. A `plus` that
-/// rotated 45° into an `xmark` was tried and simply snapped — see CLAUDE.md.
+/// The detached button reads **`plus`** (2026-09-07), not a magnifying glass:
+/// what it opens is Open Library, and the only thing you can do there is add a
+/// book. The role stays `.search` because the role is about *placement* — it's
+/// what puts the button outside the capsule — and the screen behind it really
+/// is a search field.
+///
+/// Searching your **own** library is a different question, and it's answered by
+/// **re-tapping Library** rather than by a second button. Only one tab can hold
+/// the detached slot: a second `role: .search` tab falls back *into* the
+/// capsule (measured in a throwaway probe app, and `.tabPlacement(.pinned)`
+/// doesn't move it), where intercepting its selection brings back the capsule
+/// slide this design exists to avoid. A long press isn't an option either —
+/// `Tab` takes no gestures, and reaching the bar's UIKit internals to add one
+/// is exactly the fight that produced the two failures above.
+///
+/// The icon doesn't animate, and doesn't need to: **a tab item's label is
+/// rasterized into a tab-bar image**, so no view-level animation runs there. A
+/// `plus` that rotated 45° into an `xmark` was tried and simply snapped — see
+/// CLAUDE.md.
 struct RootView: View {
     @Environment(LibraryStore.self) private var store
 
@@ -36,11 +51,15 @@ struct RootView: View {
     @State private var homePath: [UUID] = []
     @State private var libraryPath: [UUID] = []
 
-    /// Library's filter, owned up here so Home's "See N more" can light a chip
-    /// on a screen it doesn't own. Its search text comes along for the ride —
-    /// see `showEverything`, which clears it.
-    @State private var libraryShelf: Shelf?
-    @State private var librarySearch = ""
+    /// Library's chips and search text, owned up here so Home's "See N more"
+    /// can light a chip on a screen it doesn't own — see `showEverything`.
+    @State private var libraryFilter = LibraryFilter()
+
+    /// Whether Library's search field is focused, and what's selected in it.
+    /// Up here because the gesture that raises it — a second tap on the Library
+    /// tab — is only observable in `tabSelection`, which Library can't see.
+    /// Library writes back through the binding when search is cancelled.
+    @State private var librarySearch = LibrarySearch()
 
     enum TabItem: Hashable { case home, library, search }
 
@@ -51,14 +70,14 @@ struct RootView: View {
             }
 
             Tab("Library", systemImage: "books.vertical.fill", value: TabItem.library) {
-                LibraryView(
-                    path: $libraryPath,
-                    selectedShelf: $libraryShelf,
-                    searchText: $librarySearch
-                )
+                LibraryView(path: $libraryPath, filter: $libraryFilter,
+                            search: $librarySearch)
             }
 
-            Tab("Search", systemImage: "magnifyingglass",
+            // Titled for what it does rather than for the role it wears. The
+            // detached button draws no label — the title is what VoiceOver
+            // reads, and "Search" beside a plus would be a riddle.
+            Tab("Add a book", systemImage: "plus",
                 value: TabItem.search, role: .search) {
                 SearchView(onClose: closeSearch, onAdded: openAddedBook)
             }
@@ -67,6 +86,11 @@ struct RootView: View {
         // raised from anywhere, including a sheet that dismisses itself in the
         // same breath.
         .statusHUD(from: store)
+        // Handed down rather than threaded through initialisers: the view that
+        // raises this is `BookDetailsView`, two levels below and reachable from
+        // *both* browsing stacks, so passing a closure would mean a parameter
+        // on Home and Library that neither of them uses.
+        .environment(\.showAuthor, showAuthor)
     }
 
     /// Home's "See N more": open Library showing exactly that shelf.
@@ -77,15 +101,41 @@ struct RootView: View {
     ///
     /// - **the navigation stack**, or the tab restores whatever book detail was
     ///   pushed last and the list is never seen;
-    /// - **the search text**, which Library keeps between visits and would
-    ///   silently filter the shelf down;
+    /// - **every other filter**, which Library keeps between visits — a
+    ///   leftover search or year chip would silently filter the shelf down.
+    ///   `LibraryFilter.showing(_:)` is a whole new value for exactly this
+    ///   reason: it can't forget one the way three assignments could.
     /// - **`lastBrowsedTab`**, because this assigns `selection` directly rather
     ///   than going through `tabSelection`, so closing search afterwards would
     ///   otherwise return to Home.
     private func showEverything(_ shelf: Shelf) {
         libraryPath = []
-        librarySearch = ""
-        libraryShelf = shelf
+        libraryFilter = .showing(shelf)
+        // Fourth thing to clear, since the Library re-tap arrived: a jump that
+        // inherited a focused field would land with the keyboard over the list
+        // it was asked to show.
+        librarySearch.dismiss()
+        lastBrowsedTab = .library
+        selection = .library
+    }
+
+    /// Tapping an author on a book's page: Library, searching for that name.
+    ///
+    /// Clears the same three things as `showEverything` and for the same
+    /// reasons, with one difference — `libraryPath = []` here also pops the
+    /// book you tapped *from*, when it was pushed on Library's own stack. That's
+    /// the point: you asked to see the author's other books, and they're on the
+    /// list behind it.
+    ///
+    /// Home's stack is left alone deliberately. Tapping an author from a book
+    /// opened on Home shouldn't quietly unwind Home behind your back — going
+    /// back there should land where you left it.
+    private func showAuthor(_ name: String) {
+        libraryPath = []
+        libraryFilter = .searching(author: name)
+        // Emphatically dismissed here: the whole design of this jump is the
+        // name *in* the field with the books visible behind it, not a keyboard.
+        librarySearch.dismiss()
         lastBrowsedTab = .library
         selection = .library
     }
@@ -107,14 +157,26 @@ struct RootView: View {
         selection = lastBrowsedTab
     }
 
-    /// Tapping the magnifying glass **again closes search**, rather than the tab
-    /// bar's default of ignoring a tap on the already-selected tab.
+    /// **Both re-taps live here**, because a second tap on the selected tab is
+    /// otherwise ignored by the tab bar.
     ///
     /// This has to go through a custom binding: SwiftUI publishes no
     /// re-selection callback (checked against the SDK — `TabSearchActivation`
     /// governs when the search *field* activates, not re-taps), so writing the
     /// same value back through the binding is the only place a second tap is
     /// observable.
+    ///
+    /// - Tapping the **plus** again closes search and returns you where you
+    ///   were.
+    /// - Tapping **Library** again focuses its search field, **with whatever
+    ///   is already typed selected** — the way in to searching your own books,
+    ///   chosen over a second tab bar button because only one button can sit
+    ///   outside the capsule (see the type's doc). A re-tap moves no capsule, so
+    ///   there's nothing to animate around.
+    ///   **A pushed book gets popped first**, matching what a re-tap means
+    ///   everywhere else on iOS: focusing a field on a screen buried under a
+    ///   detail page would be a keyboard rising over nothing. Search is then
+    ///   the tap after that.
     private var tabSelection: Binding<TabItem> {
         Binding(
             get: { selection },
@@ -123,10 +185,35 @@ struct RootView: View {
                     closeSearch()
                     return
                 }
+                if new == .library && selection == .library {
+                    if libraryPath.isEmpty {
+                        // Which text gets selected is decided by Library at
+                        // the moment its field takes focus, not here: focusing
+                        // resets the selection, so a range set before the field
+                        // has focus is thrown away.
+                        librarySearch.focus()
+                    } else {
+                        libraryPath = []
+                    }
+                    return
+                }
                 // Remember the real tab so closing search returns where you were.
                 if new != .search { lastBrowsedTab = new }
                 selection = new
             }
         )
     }
+}
+
+/// Opening Library on one author's name, from wherever a name is tappable.
+///
+/// A closure in the environment rather than a parameter, following `dismiss`
+/// and `openURL`: the caller is `BookDetailsView`, which is pushed onto Home's
+/// stack *and* Library's, and neither of those views has anything to do with
+/// the action beyond being in the way of it.
+///
+/// The default does nothing, so a preview or a stray host renders a name that
+/// simply doesn't respond — `RootView` is the only thing that fills it in.
+extension EnvironmentValues {
+    @Entry var showAuthor: (String) -> Void = { _ in }
 }

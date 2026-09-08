@@ -31,9 +31,23 @@ struct SettingsView: View {
 
     @State private var vaultError: String?
     @State private var backupError: String?
-    @State private var restoring = false
+
+    /// **One `.sheet(item:)` for both screens**, the same rule as the importer
+    /// above and as HomeView's: a second `.sheet(isPresented:)` alongside the
+    /// first never presents.
+    @State private var sheet: SheetTarget?
+
+    /// Set by the intro's Continue button, read once the intro has finished
+    /// dismissing. The folder picker can't be raised from inside the sheet —
+    /// that hierarchy is on its way out — so it waits for `onDismiss`.
+    @State private var pickingVaultAfterIntro = false
 
     private enum PickTarget { case vault, backup }
+
+    private enum SheetTarget: String, Identifiable {
+        case obsidianIntro, restoreBackup
+        var id: String { rawValue }
+    }
 
     var body: some View {
         NavigationStack {
@@ -55,7 +69,13 @@ struct SettingsView: View {
                         Button("Choose a different folder…") { pick(.vault) }
                         Button("Disconnect", role: .destructive) { vault.forget() }
                     } else {
-                        Button("Choose vault folder…") { pick(.vault) }
+                        // Goes through the intro rather than straight to the
+                        // picker: a document picker landing on Obsidian's
+                        // container with no explanation is a strange first
+                        // thing to meet, and the read-only promise is worth
+                        // making before the grant, not after. "Choose a
+                        // different folder…" above skips it — by then you know.
+                        Button("Connect an Obsidian vault") { sheet = .obsidianIntro }
                     }
 
                     if let vaultError {
@@ -89,7 +109,14 @@ struct SettingsView: View {
             .fileImporter(isPresented: $isPickingFolder, allowedContentTypes: [.folder]) { result in
                 choose(result)
             }
-            .sheet(isPresented: $restoring) { RestoreBackupView() }
+            .sheet(item: $sheet, onDismiss: pickVaultIfContinuing) { target in
+                switch target {
+                case .obsidianIntro:
+                    ObsidianIntroView { pickingVaultAfterIntro = true }
+                case .restoreBackup:
+                    RestoreBackupView()
+                }
+            }
         }
         // No `.preferredColorScheme` here, deliberately. This sheet used to
         // apply its own because the root's didn't reach it; that fixed light
@@ -124,7 +151,7 @@ struct SettingsView: View {
                 }
                 .disabled(backup.isWorking || store.snapshot.books.isEmpty)
 
-                Button("Restore from a backup…") { restoring = true }
+                Button("Restore from a backup…") { sheet = .restoreBackup }
                     .disabled(backup.isWorking)
 
                 Button("Choose a different folder…") { pick(.backup) }
@@ -161,6 +188,15 @@ struct SettingsView: View {
     }
 
     // MARK: - Picking
+
+    /// Runs after *any* of the sheets closes, so it checks the flag rather
+    /// than assuming which one it was — swiping the intro away instead of
+    /// tapping Continue has to leave the picker alone.
+    private func pickVaultIfContinuing() {
+        guard pickingVaultAfterIntro else { return }
+        pickingVaultAfterIntro = false
+        pick(.vault)
+    }
 
     private func pick(_ target: PickTarget) {
         pickTarget = target

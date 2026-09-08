@@ -1,29 +1,57 @@
 import SwiftUI
 
-/// Placeholder, per the spec — "we'll work on this later."
+/// Every book under a search field and a row of chips, newest first — by finish
+/// date on Finished, by date added everywhere else.
 ///
-/// It's a plain sorted list of everything rather than an empty screen, so the
-/// tab is useful in the meantime and there's something real to iterate on when
-/// we design it properly.
+/// It started as a placeholder — "a plain sorted list of everything rather than
+/// an empty screen" — and grew the chips (2026-09-02), the year menu and the
+/// newest-first order (2026-09-04), Finished's own order (2026-09-06), the
+/// count under the list, and the View menu (2026-09-07). **Sorting and grouping
+/// are what's still missing**; the order is fixed in `ordered(_:on:finishedIn:)`
+/// with no way to change it from here — and the View menu is where the control
+/// for it belongs when it arrives.
 struct LibraryView: View {
     /// Owned by `RootView` so adding a book can push straight to its details.
     @Binding var path: [UUID]
 
     @Environment(LibraryStore.self) private var store
 
-    /// The lit chip, if any. **Nil means everything** — see
-    /// `books(shelf:matching:)`, which is where the filtering lives so it can
-    /// be exercised without a simulator.
+    /// Shelf, year and search text in one value — see `LibraryFilter`, which is
+    /// in `Shared/` along with the query it drives so the filtering can be
+    /// exercised without a simulator.
     ///
-    /// Bound from `RootView` rather than owned here, along with the search
-    /// text, because Home's "See N more" arrives by lighting a chip from
-    /// outside — and has to clear the search field on the way in, or a query
-    /// left over from a previous visit filters the shelf you just asked for.
-    @Binding var selectedShelf: Shelf?
-    @Binding var searchText: String
+    /// Bound from `RootView` rather than owned here because Home's "See N more"
+    /// arrives from outside and has to *replace* the whole thing: a leftover
+    /// year or search would filter the shelf you just asked for.
+    @Binding var filter: LibraryFilter
+
+    /// Whether the search field is focused and what's selected in it, which
+    /// **`RootView` sets from outside**: re-tapping the Library tab while
+    /// already on Library is how you get to library search, so the trigger
+    /// doesn't live on this screen.
+    ///
+    /// Two-way — the system writes back when search is cancelled, and the field
+    /// itself owns the selection once you're typing — so this can't be a plain
+    /// closure.
+    @Binding var search: LibrarySearch
+
+    /// Standard rows or compact ones. Persisted, so the choice survives a
+    /// relaunch — it's a preference about how you read a list, not a mode you
+    /// re-pick each visit.
+    @AppStorage(LibraryRowStyle.storageKey) private var rowStyle: LibraryRowStyle = .standard
+
+    /// Focus for the search field. **`.searchable`'s `isPresented` can't do
+    /// this job alone**: a field with text in it is usually already presented,
+    /// so asking for that again is a no-op — see `LibrarySearch.focusRequest`.
+    @FocusState private var fieldFocused: Bool
+
+    /// The only sheet this screen presents, so `isPresented` is safe here —
+    /// the rule that bites is *sibling* presenters, which is why Home, with two,
+    /// uses `.sheet(item:)`.
+    @State private var showingSettings = false
 
     private var books: [Book] {
-        store.snapshot.books(shelf: selectedShelf, matching: searchText)
+        store.snapshot.books(matching: filter)
     }
 
     var body: some View {
@@ -52,10 +80,16 @@ struct LibraryView: View {
                     } else {
                         ForEach(books) { book in
                             NavigationLink(value: book.id) {
-                                LibraryRow(book: book, shelf: store.snapshot.shelf(for: book))
+                                LibraryRow(
+                                book: book,
+                                shelf: store.snapshot.shelf(for: book),
+                                style: rowStyle
+                            )
                             }
                             .bookContextMenu(bookID: book.id)
                         }
+
+                        countFooter
                     }
                 }
             }
@@ -74,10 +108,135 @@ struct LibraryView: View {
             // Back to the native field now that there's a navigation bar to put
             // it in — `.searchable` renders *into* that bar, which is why this
             // had to be a hand-built field while the bar was hidden.
-            .searchable(text: $searchText, prompt: "Title or author")
+            // **`isPresented` is what makes the re-tap work**, and it's the
+            // same overload deliberately *not* used for the author jump: that
+            // one wants the name in the field and the results visible, and
+            // presenting programmatically raises the keyboard over them. Here
+            // the keyboard is the entire point — you tapped in order to type —
+            // so the same behaviour flips from wrong to right. The author jump
+            // leaves this `false` and is unaffected.
+            .searchable(text: $filter.query, isPresented: $search.isPresented,
+                        prompt: "Title or author")
+            // What highlights the old query on the way in. Native since iOS 26
+            // — the alternative was watching `UITextField.textDidBeginEditing`
+            // and reaching for the `UISearchTextField` behind the modifier.
+            .searchSelection($search.selection)
+            .searchFocused($fieldFocused)
+            // Tapping Search on an **empty** field leaves search altogether:
+            // nothing was typed, so there's no result to stay for, and being
+            // parked in an empty field with no keyboard is the state you were
+            // trying to get out of.
+            //
+            // With a query it only puts the keyboard away. Dismissing outright
+            // would take the field — and on some paths the query with it — so
+            // the list you just searched for would vanish along with the
+            // keyboard. Cancel is still the way to clear a search.
+            .onSubmit(of: .search) {
+                fieldFocused = false
+                let typed = filter.query.trimmingCharacters(in: .whitespacesAndNewlines)
+                if typed.isEmpty { search.dismiss() }
+            }
+            // Without this the Search key is dead on an empty field, so the one
+            // case that needs it most — nothing typed, keyboard in the way —
+            // can't dismiss. See the modifier.
+            .searchReturnKeyAlwaysEnabled()
+            // The re-tap lands here. Both are set: `isPresented` for a field
+            // that isn't active yet, focus for one that is — with text in it,
+            // search is usually still presented and only the keyboard is gone,
+            // which is the case that did nothing before.
+            .onChange(of: search.focusRequest) { _, _ in
+                search.isPresented = true
+                fieldFocused = true
+            }
+            // **Selected on arrival, not on request.** Taking focus resets the
+            // selection, so a range set a render earlier is thrown away. Gated
+            // on `selectsAll` so tapping into the field by hand still puts the
+            // caret where you tapped.
+            //
+            // Clearing on the way out matters as much: a `TextSelection` holds
+            // `String.Index`es into the text it was built from, and Cancel
+            // empties the field.
+            .onChange(of: fieldFocused) { _, focused in
+                guard focused else {
+                    search.selection = nil
+                    return
+                }
+                guard search.selectsAll else { return }
+                search.selectsAll = false
+                search.selection = LibrarySearch.selectingAll(of: filter.query)
+            }
+            // Mirrors Home's, deliberately identical — same symbol, same
+            // placement, same label — so the gear is in the same corner
+            // whichever tab you're on. Unlike Home's Edit button it's shown even
+            // on an empty library: the backup folder is worth setting up before
+            // there's anything to back up.
+            .toolbar {
+                // Left of the gear, not right of it: **the gear keeps the
+                // corner** it has on Home, so the one control both tabs share
+                // stays in the same place. Trailing items are laid out in
+                // declaration order, so this one being first puts it inboard.
+                ToolbarItem(placement: .topBarTrailing) {
+                    // A `Picker` inside a `Menu` is the system's own
+                    // list-with-a-checkmark — the same choice the year chip
+                    // made, and the reason neither draws a tick by hand.
+                    //
+                    // Still a menu rather than a button that toggles: **this is
+                    // where sorting and grouping go** when they arrive.
+                    Menu {
+                        Picker("Rows", selection: $rowStyle) {
+                            ForEach(LibraryRowStyle.allCases) { style in
+                                Label(style.label, systemImage: style.symbol)
+                                    .tag(style)
+                            }
+                        }
+                    } label: {
+                        // **The button names the mode you're in**, rather than
+                        // saying "View" and making you open it to find out.
+                        // `.titleAndIcon` because a toolbar label otherwise
+                        // decides for itself, and the icon alone doesn't say
+                        // which of the two you're looking at.
+                        Label(rowStyle.label, systemImage: rowStyle.symbol)
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .accessibilityLabel("View: \(rowStyle.label)")
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("Settings")
+                }
+            }
+            .sheet(isPresented: $showingSettings) { SettingsView() }
             // No `.refreshable`, same as Home — see HomeView for why.
             .navigationDestination(for: UUID.self) { BookDetailsView(bookID: $0) }
         }
+    }
+
+    /// How many books the list is showing — **what's on screen, not what's in
+    /// the library**, so it answers the question the chips just raised: filter
+    /// to Finished and 2026 and it says how many that was.
+    ///
+    /// An ordinary last row rather than a `Section` footer: a `.plain` list
+    /// gives a footer the same pinning behaviour as a header, and this is meant
+    /// to sit at the end of the books and scroll off with them. It's absent when
+    /// the list is empty, where the empty state already says so in more words.
+    private var countFooter: some View {
+        Text(LibraryFilter.countLabel(books.count))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            // **Asymmetric on purpose — don't tidy this into `.vertical`.** The
+            // gap above already carries the last row's own padding and its
+            // separator, so equal padding lands the label closer to the tab bar
+            // than to the books it's counting, and it reads as attached to the
+            // bar rather than to the list.
+            .padding(.top, 14)
+            .padding(.bottom, 36)
+            .listRowSeparator(.hidden)
     }
 
     /// One chip per shelf, scrolling sideways. Sits at the top of the list and
@@ -107,15 +266,75 @@ struct LibraryView: View {
     private var filterBar: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                ForEach(Shelf.allCases, id: \.self) { shelf in
+                ForEach(Shelf.libraryChips, id: \.self) { shelf in
                     Toggle(shelf.title, isOn: binding(for: shelf))
                         .toggleStyle(.chip)
+
+                    // Immediately after Finished, which is first — it's a
+                    // sub-filter of that chip, not a fifth one, and it appears
+                    // and disappears with it.
+                    if shelf == .finished { yearChip }
                 }
             }
             .padding(.horizontal)
             .padding(.vertical, 6)
         }
         .scrollIndicators(.hidden)
+    }
+
+    /// The one chip that opens a menu instead of toggling — hence the chevron,
+    /// which is the only thing telling you it isn't a toggle.
+    ///
+    /// **Only on screen while Finished is lit** (`offersYear`), and clearing
+    /// that chip clears the year with it — see `LibraryFilter.select(_:)`, which
+    /// owns that rule so this view and the model can't disagree about it.
+    ///
+    /// **A `Picker` inside the `Menu`, not a list of buttons**: that's what
+    /// draws the checkmark against the current year for free.
+    ///
+    /// Only years you actually finished a book in are offered (see
+    /// `finishedYears`), so the menu can't filter to nothing — and it's absent
+    /// until there's a year to pick, the same rule the dropdown menus follow.
+    @ViewBuilder
+    private var yearChip: some View {
+        let years = store.snapshot.finishedYears
+        if filter.offersYear, !years.isEmpty {
+            let isOn = filter.year != nil
+            Menu {
+                Picker("Year", selection: yearBinding) {
+                    Text("All years").tag(Int?.none)
+                    ForEach(years, id: \.self) { year in
+                        // `String(year)`, never `Text(year)` or interpolation:
+                        // an `Int` formats with grouping and the menu would
+                        // read "2,026".
+                        Text(String(year)).tag(Int?.some(year))
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(filter.year.map(String.init) ?? "All years")
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                }
+                .chipStyled(isOn: isOn)
+            }
+            // A menu colours its label with the tint, which would otherwise
+            // override the chip's own foreground and leave the text accent-blue
+            // — the same trap the action button's chevron fell into.
+            .tint(isOn ? Color(.systemBackground) : .primary)
+            // Newest year first, top to bottom, rather than flipped when the
+            // menu opens upward.
+            .menuOrder(.fixed)
+        }
+    }
+
+    private var yearBinding: Binding<Int?> {
+        Binding(
+            get: { filter.year },
+            set: { year in
+                withAnimation(.snappy(duration: 0.2)) { filter.year = year }
+            }
+        )
     }
 
     /// One at a time: lighting a chip unlights whichever was lit, and tapping
@@ -126,10 +345,10 @@ struct LibraryView: View {
     /// unlike every other chip in the row.
     private func binding(for shelf: Shelf) -> Binding<Bool> {
         Binding(
-            get: { selectedShelf == shelf },
+            get: { filter.shelf == shelf },
             set: { isOn in
                 withAnimation(.snappy(duration: 0.2)) {
-                    selectedShelf = isOn ? shelf : nil
+                    filter.select(isOn ? shelf : nil)
                 }
             }
         )
@@ -140,19 +359,32 @@ struct LibraryView: View {
     /// identical to a search with no hits, and only one of them has a fix.
     @ViewBuilder
     private var emptyResult: some View {
-        if !searchText.trimmed.isEmpty {
-            ContentUnavailableView.search(text: searchText)
+        if !filter.query.trimmed.isEmpty {
+            ContentUnavailableView.search(text: filter.query)
         } else {
             ContentUnavailableView {
                 Label("No books here", systemImage: "line.3.horizontal.decrease.circle")
             } description: {
-                Text("Nothing on \(selectedShelf?.title ?? "this shelf").")
+                Text(emptyDescription)
             } actions: {
+                // Clears both chips, not just the shelf — with two of them, "no
+                // books" no longer names its own cause.
                 Button("Show all books") {
-                    withAnimation(.snappy(duration: 0.2)) { selectedShelf = nil }
+                    withAnimation(.snappy(duration: 0.2)) { filter = LibraryFilter() }
                 }
             }
         }
+    }
+
+    /// Names whichever chips are lit, since either one alone can empty the list
+    /// and the fix is different for each.
+    ///
+    /// A year with no shelf is impossible — the year chip only exists under
+    /// Finished — so there's no case for it.
+    private var emptyDescription: String {
+        if let year = filter.year { "Nothing finished in \(String(year))." }
+        else if let shelf = filter.shelf { "Nothing on \(shelf.title)." }
+        else { "Nothing here." }
     }
 }
 
@@ -172,15 +404,7 @@ private struct ChipToggleStyle: ToggleStyle {
         Button {
             withAnimation(.snappy(duration: 0.2)) { configuration.isOn.toggle() }
         } label: {
-            configuration.label
-                .font(.footnote.weight(.medium))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .foregroundStyle(configuration.isOn ? Color(.systemBackground) : .primary)
-                .background(
-                    configuration.isOn ? Color.primary : Color(.secondarySystemFill),
-                    in: .capsule
-                )
+            configuration.label.chipStyled(isOn: configuration.isOn)
         }
         // `.plain`, or the enclosing style paints a second background behind
         // the capsule.
@@ -192,11 +416,50 @@ extension ToggleStyle where Self == ChipToggleStyle {
     fileprivate static var chip: ChipToggleStyle { .init() }
 }
 
+/// The chip's whole look, in one place because **two different controls wear
+/// it**: the shelf toggles and the year menu, which have to be
+/// indistinguishable apart from the chevron.
+private struct ChipStyle: ViewModifier {
+    let isOn: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .font(.footnote.weight(.medium))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .foregroundStyle(isOn ? Color(.systemBackground) : .primary)
+            .background(isOn ? Color.primary : Color(.secondarySystemFill), in: .capsule)
+    }
+}
+
+extension View {
+    fileprivate func chipStyled(isOn: Bool) -> some View {
+        modifier(ChipStyle(isOn: isOn))
+    }
+}
+
+/// One book in Library, in whichever of the two shapes the *View* menu picked.
+///
+/// **The two aren't one layout with things hidden.** Compact doesn't just drop
+/// the cover — the badge moves out from under the author and over to the
+/// trailing edge, because a badge left below the text keeps the row two lines
+/// tall and saves nothing. Hiding the cover also means no image is requested
+/// for a row you're scrolling past, which is the quiet half of what makes the
+/// mode feel lighter.
 private struct LibraryRow: View {
     let book: Book
     let shelf: Shelf
+    let style: LibraryRowStyle
 
+    @ViewBuilder
     var body: some View {
+        switch style {
+        case .standard: standardRow
+        case .compact:  compactRow
+        }
+    }
+
+    private var standardRow: some View {
         HStack(alignment: .top, spacing: 12) {
             BookCover(book: book, width: 44)
 
@@ -212,5 +475,29 @@ private struct LibraryRow: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private var compactRow: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                // **One line each here**, unlike the two the standard row
+                // allows the title: a row that wraps is a row that isn't
+                // compact, and the point of the mode is a predictable height.
+                Text(book.title)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                Text(book.authorLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            // Pushes the badge to the trailing edge and gives the title
+            // somewhere to truncate rather than shoving the badge off-screen.
+            Spacer(minLength: 8)
+
+            ShelfBadge(shelf: shelf)
+        }
+        .padding(.vertical, 2)
     }
 }

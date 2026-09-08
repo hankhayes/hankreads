@@ -91,6 +91,18 @@ final class LibraryStore {
     ///
     /// Clearing the flag is a no-op for a book with no sessions — `isOnToReadList`
     /// queues those regardless — which is why the menu doesn't offer it there.
+    /// Owned or not — the one fact about a book that says nothing about
+    /// reading it, so it touches no session and can't move a shelf.
+    ///
+    /// **No `announce`**, unlike every other action here. The HUD exists for
+    /// changes with no visible result; this one's result is the button you just
+    /// pressed, which has already changed under your thumb.
+    func setOwned(_ book: Book, _ value: Bool) {
+        var updated = book
+        updated.owned = value
+        mutate(.upsertBook(updated))
+    }
+
     func setWantToRead(_ book: Book, _ value: Bool) {
         var updated = book
         updated.wantToRead = value

@@ -11,6 +11,8 @@ struct BookDetailsView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(ObsidianVault.self) private var vault
     @Environment(\.dismiss) private var dismiss
+    /// Filled in by `RootView`; see the `showAuthor` environment value there.
+    @Environment(\.showAuthor) private var showAuthor
 
     @State private var editingSession: ReadingSession?
     @State private var editingBook = false
@@ -221,9 +223,7 @@ struct BookDetailsView: View {
                         // minus 4.
                         .font(.system(size: 18, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(book.authorLine)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    authorLine(book)
                 }
 
                 // Pushes the status and actions down so they sit on the cover's
@@ -232,7 +232,9 @@ struct BookDetailsView: View {
 
                 statusBlock(for: book)
 
-                BookActionButton(bookID: bookID)
+                BookActionButton(bookID: bookID) {
+                    OwnedToggle(book: book)
+                }
             }
             // `minHeight`, not `height`: match the cover, but let the column
             // grow past it rather than clipping a long title.
@@ -243,6 +245,33 @@ struct BookDetailsView: View {
 
             Spacer(minLength: 0)
         }
+    }
+
+    /// The authors, each name its own tap target: Library, searching for that
+    /// name. See `AuthorLink` for why this is one `Text` with links in it and
+    /// not a button per author.
+    ///
+    /// **The `openURL` override is scoped to this `Text` on purpose.** Put on
+    /// the whole screen it would also intercept `BookNoteView`'s
+    /// `shareddocuments://` link out to Files, which would then depend on
+    /// `.systemAction` falling through correctly — a working feature made
+    /// conditional on a subtlety, for no gain. Nothing but an author link can
+    /// reach this handler, so `.discarded` is the honest answer for anything
+    /// else rather than a fall-through that never happens.
+    ///
+    /// `.secondary` still colours the commas and the "Unknown author" case; the
+    /// linked runs take the accent colour from SwiftUI, which is the affordance
+    /// — a name that reads as tappable, the way a developer's name does in the
+    /// App Store.
+    private func authorLine(_ book: Book) -> some View {
+        Text(AuthorLink.line(for: book.authors))
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .environment(\.openURL, OpenURLAction { url in
+                guard let name = AuthorLink.name(from: url) else { return .discarded }
+                showAuthor(name)
+                return .handled
+            })
     }
 
     /// Where the book stands, in the two lines above the action button.
@@ -379,6 +408,11 @@ struct ShelfBadge: View {
         case .wantToRead:       .orange
         case .finished:         .green
         case .didNotFinish:     .secondary
+        // Neither can reach a badge — `shelf(for:)` only ever returns the four
+        // derived shelves — but the badge takes a `Shelf`, so they need an
+        // answer rather than a `default` that would swallow the next real one.
+        case .owned:            .brown
+        case .unowned:          .secondary
         }
     }
 }
@@ -520,5 +554,37 @@ extension ReadingSession {
         // since the alternative is a figure that reads as no time passing.
         let days = max(elapsedDays, 1)
         return days == 1 ? "1 day" : "\(days) days"
+    }
+}
+
+/// Own it or don't — a circular button beside the chevron, dressed exactly like
+/// it (added 2026-09-07).
+///
+/// **Nothing but the icon says which way it is**, which is the whole ask: a
+/// `books.vertical.fill` for owned, an empty `circle` for not. No label, no
+/// count, no confirmation — the state you're looking at is the state it's in,
+/// and one tap changes it. VoiceOver gets what the icon says silently.
+///
+/// Takes the book rather than an id because it's already inside a view that has
+/// one in hand, and reading it back out of the store would just be the same
+/// value one lookup later.
+private struct OwnedToggle: View {
+    @Environment(LibraryStore.self) private var store
+    let book: Book
+
+    var body: some View {
+        Button {
+            store.setOwned(book, !book.owned)
+        } label: {
+            Image(systemName: book.owned ? "books.vertical.fill" : "circle")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+                .frame(width: BookActionStyle.side, height: BookActionStyle.side)
+                .glassEffect(BookActionStyle.glass, in: .circle)
+        }
+        // Plain, so the glass circle is the whole button and nothing tints it.
+        .buttonStyle(.plain)
+        .accessibilityLabel(book.owned ? "Owned" : "Not owned")
+        .accessibilityHint("Double tap to change whether you own this book")
     }
 }

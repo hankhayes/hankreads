@@ -208,6 +208,23 @@ struct SearchView: View {
         onClose()
     }
 
+    /// The keyboard's Search key. **Nothing typed means "I'm done"** — the same
+    /// reading as a tap on the blank area below the field, and the same rule
+    /// Library's field follows, so the key means one thing across the app.
+    ///
+    /// With a query it only drops the keyboard. There's nothing to submit —
+    /// searching is as-you-type — and the results underneath are the reason
+    /// you're here, so leaving would throw away what you asked for.
+    ///
+    /// `leave()`, not `cancel()`: an empty field has nothing to forget.
+    private func submit() {
+        if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            leave()
+        } else {
+            fieldFocused = false
+        }
+    }
+
     /// Leaves search. Drops focus first so returning starts from a clean state
     /// rather than an invisible field that still thinks it's first responder.
     ///
@@ -247,8 +264,8 @@ struct SearchView: View {
             TextField("Title, author, or ISBN", text: $model.query)
                 .focused($fieldFocused)
                 .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
                 .submitLabel(.search)
+                .onSubmit(submit)
 
             if !model.query.isEmpty {
                 Button {

@@ -1,5 +1,21 @@
 import SwiftUI
 
+/// The look the action row's controls share.
+///
+/// **Its own type because `BookActionButton` is generic**, and a generic type
+/// can hold no static stored properties — but the real reason it's worth having
+/// is that anything passed as `trailing` has to wear the same glass and the
+/// same circle, or it reads as a control borrowed from another screen.
+enum BookActionStyle {
+    /// Plain glass, worn by the button, its chevron and anything beside them,
+    /// so the row reads as one control.
+    static let glass: Glass = .regular
+
+    /// Matches the height of a `.controlSize(.regular)` glass button, so the
+    /// round controls sit level with the button rather than floating.
+    static let side: CGFloat = 34
+}
+
 /// The split button that drives a book's reading state: a primary action plus a
 /// chevron opening the alternates.
 ///
@@ -10,8 +26,22 @@ import SwiftUI
 /// full flow without wiring state through the host view. It reads the book back
 /// out of the store on every render rather than trusting the passed-in copy,
 /// which would go stale the moment an action changed it.
-struct BookActionButton: View {
+struct BookActionButton<Trailing: View>: View {
     let bookID: UUID
+
+    /// Extra controls riding in the same row, **to the right of the chevron** —
+    /// `BookDetailsView`'s owned toggle, and nothing else so far. Empty
+    /// everywhere else, so Home's card keeps just the button and its chevron.
+    ///
+    /// Taken as content rather than a flag because the row is the only thing
+    /// this view knows about: what sits in it is the host's business, and the
+    /// alternative was teaching a reading-state control what "owned" means.
+    private let trailing: Trailing
+
+    init(bookID: UUID, @ViewBuilder trailing: () -> Trailing) {
+        self.bookID = bookID
+        self.trailing = trailing()
+    }
 
     @Environment(LibraryStore.self) private var store
 
@@ -19,14 +49,6 @@ struct BookActionButton: View {
     @State private var abandoning: ReadingSession?
 
     private var book: Book? { store.snapshot.book(id: bookID) }
-
-    /// Plain glass, shared by the button and its chevron so the pair reads as
-    /// one control.
-    private static let buttonGlass: Glass = .regular
-
-    /// Matches the height of a `.controlSize(.regular)` glass button, so the
-    /// chevron sits level with the button rather than floating.
-    private static let chevronSide: CGFloat = 34
 
     var body: some View {
         if let book {
@@ -39,7 +61,7 @@ struct BookActionButton: View {
                     Text(action.primary.label)
                         .font(.subheadline.weight(.semibold))
                 }
-                .buttonStyle(.glass(Self.buttonGlass))
+                .buttonStyle(.glass(BookActionStyle.glass))
 
                 // `Menu` is styled by `MenuStyle`, **not** `ButtonStyle` — a
                 // `.buttonStyle(.glass(…))` here is silently ignored, which is
@@ -55,14 +77,16 @@ struct BookActionButton: View {
                         .foregroundStyle(.primary)
                         // Square frame sized to a regular glass button's
                         // height, so the pair lines up.
-                        .frame(width: Self.chevronSide, height: Self.chevronSide)
-                        .glassEffect(Self.buttonGlass, in: .circle)
+                        .frame(width: BookActionStyle.side, height: BookActionStyle.side)
+                        .glassEffect(BookActionStyle.glass, in: .circle)
                 }
                 // A menu colours its label with the tint, which overrides the
                 // `foregroundStyle` above and leaves the chevron accent-blue.
                 // `.primary` is the black/white label colour, so it also stays
                 // legible in dark mode.
                 .tint(.primary)
+
+                trailing
 
                 // Sized to their content and left-aligned rather than stretched
                 // across the width.
@@ -80,5 +104,13 @@ struct BookActionButton: View {
         case .abandon(let session): abandoning = session
         case .done, .unavailable:   break
         }
+    }
+}
+
+/// The plain `BookActionButton(bookID:)` — a button and its chevron, nothing
+/// riding along. What Home's card and every other host uses.
+extension BookActionButton where Trailing == EmptyView {
+    init(bookID: UUID) {
+        self.init(bookID: bookID) { EmptyView() }
     }
 }

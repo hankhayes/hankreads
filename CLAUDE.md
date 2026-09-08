@@ -81,6 +81,19 @@ device without a backup folder set and it is genuinely gone.
 - **SourceKit shows "Cannot find type X in scope" across files** until
   `xcodegen generate` runs and the index catches up — editor lag, not a real
   error. **`xcodebuild` is the source of truth.**
+- **A build can "succeed" and still produce an *unsigned* bundle** (seen
+  2026-09-04, after a long run of incremental builds). The symptom is the
+  launch, not the build: `simctl launch` fails with *"The request was denied by
+  service delegate (SBMainWorkspace)"*, and the device log shows LaunchServices
+  *"Presenting restoration prompt"* with `NSOSStatusErrorDomain Code=-10814`.
+  Check it with `codesign -v --verbose=2 <path>/HankReads.app` — "code object is
+  not signed at all", with a stale `_CodeSignature` directory, means this.
+  **`xcodebuild clean` and rebuild fixes it**; rebooting the simulator,
+  reinstalling and even `simctl uninstall` do not, because nothing is wrong with
+  the device. Other apps launching fine is the tell that it's the bundle.
+  `simctl uninstall` **erases the library** — copy the data container first
+  (`simctl get_app_container <sim> com.hank.HankReads data`), and note the
+  container path changes on reinstall, so the copy goes back into the new one.
 
 ## Signing — the one place this family's rules don't apply
 
@@ -104,7 +117,8 @@ are not.
   our own `UUID`: plenty of books have no ISBN, so an external id can't be the
   primary key. `publishedDate` is a **`String`, deliberately** — Open Library
   returns "1985", "Jun 07, 2011" and "2015-08-13" interchangeably and parsing
-  them into `Date` invents precision that isn't there.
+  them into `Date` invents precision that isn't there. `owned` is a flag and
+  **only a flag** — see *Owning a book* below.
 - **`ReadingSession`** — one pass through a book. Three shapes:
   - **active** — no `finishDate`, `didNotFinish == false`
   - **finished** — has `finishDate`, `didNotFinish == false`; rating/review optional
@@ -117,8 +131,11 @@ are not.
   date alone, or every DNF lands on the Finished shelf. Sessions abandoned
   before the change have no end date at all, so every reader must tolerate its
   absence on a DNF.
-- **`Shelf`** — **derived, never stored.** Computing it from sessions means the
-  shelf can't drift out of sync with the history.
+- **`Shelf`** — a section on Home and a chip in Library. **Four of the six are
+  derived, never stored**, so they can't drift out of sync with the session
+  history; `owned` and `unowned` (added 2026-09-07) read `Book.owned` and
+  nothing else. What the type promises is only a *name and a set of books* — not
+  that a book belongs to exactly one, which three of them break on purpose.
 
 ### Shelf precedence (read before changing it)
 
@@ -505,6 +522,39 @@ load-error path has none), and `load` still reports it rather than spinning.
 Presented as a sheet it needs its own `NavigationStack` and its own Cancel — in
 the add flow it's pushed onto search's stack and has neither.
 
+### Titles are title-cased on add (added 2026-09-03)
+
+Open Library is inconsistent about casing — plenty of works arrive sentence-cased
+("The origins of totalitarianism") — so `makeBook` runs the title through
+`TitleCase` (`Shared/TitleCase.swift`) on the way in. **Search results keep the
+API's own casing**; only what lands on the shelf is normalised, and only at that
+one call site.
+
+**The safety property: it never lowers a capital.** A word already carrying an
+uppercase letter is passed through untouched, which is what protects "NASA",
+"McCarthy", "iPhone", "SPQR" and "eBay" from a rule that can't tell a deliberate
+capital from a mistake — and it means an **ALL-CAPS title stays all-caps** rather
+than being second-guessed (there's no telling a shouty title from four acronyms
+in a row). Raising case can be wrong about a word; lowering it destroys
+information, so only the recoverable direction is automatic. The harness pins
+this as a property over the whole corpus, not just per-example.
+
+The rest is Chicago-lite: `minorWords` (articles, coordinating conjunctions,
+short prepositions) stay lowercase **except** as the first word, the last word,
+after a clause ender (`: ; . ? ! — –`), or after an opening bracket or quote —
+so "Dune: The Graphic Novel" and `("A Fragment")` both come out right, and
+"What It's All About" doesn't end on a lowercase preposition. Hyphenated
+compounds are decided part by part ("Well-Being", but "Bread-and-Butter").
+Capitalisation targets the first *letter*, so `(the` and `"a` keep their
+punctuation. Spacing is preserved rather than reflowed — a double space survives.
+
+**If a title comes out wrong, edit `minorWords`, not the algorithm.** Covers
+genuinely disagree about the four-letter prepositions ("Over", "With").
+
+Two places deliberately **don't** run it: `changingEdition(of:to:)`, since by
+then the title may have been hand-edited and the new edition's casing would
+overwrite it; and the **Edit book** sheet, where what you type is what you meant.
+
 ## Library's filter chips (added 2026-09-02)
 
 A horizontally scrolling row of shelf chips under the search field. It's an
@@ -518,6 +568,10 @@ picks its fill and label colours from the tint and can't produce that pair. The
 on/off state to VoiceOver, and the colours are **semantic** — `.primary` against
 `.systemBackground` — so they invert in dark mode instead of painting a black
 chip onto a black screen.
+
+The look itself lives in **`ChipStyle`, a `ViewModifier`**, because two different
+controls wear it: the shelf toggles and the year menu, which have to be
+indistinguishable apart from the chevron.
 
 ### Two APIs that look right and aren't — don't re-try either
 
@@ -547,9 +601,100 @@ book row is as tall as its 44pt-wide cover, and both empty states carry explicit
 `.font` on the toggle used to fight the control size and was the other half of
 the height.
 
+### Which chips there are (changed 2026-09-07)
+
+**`Shelf.libraryChips`, not `Shelf.allCases`** — `[.finished, .wantToRead,
+.didNotFinish, .owned, .unowned]`. Deliberately its own list: `allCases` order
+belongs to `HomeLayout`, and tying them together means tuning one silently
+rearranges the other.
+
+**Currently Reading is not a chip.** It's the hero card at the top of Home, so
+those books are never more than a tap away, and a chip that usually matched one
+book spent a quarter of a row that already overflowed. The *shelf* is untouched —
+Home still draws it and `shelf(for:)` still returns it.
+
+**Owned and Unowned joined on 2026-09-07**, and not for symmetry: their Home
+rows need a chip to land on when *See N more* opens Library. See *Owning a
+book*. They also close the gap the dropped chip left — a book you're in the
+middle of used to answer to no chip at all, and now turns up under one of these
+like everything else.
+
+### The View menu (added 2026-09-07)
+
+A button in Library's top-right corner, **inboard of the gear**, holding a
+`Picker` of `LibraryRowStyle` —
+**Covers** (`iphone.app.switcher`) or **Compact** (`list.bullet`). A `Picker`
+inside a `Menu` is the system's own list-with-a-checkmark, the same choice the
+year chip made, so neither draws a tick by hand.
+
+- **The gear keeps the corner.** It's the one control Home and Library share,
+  and it's in the same place on both, so the View button sits to its left rather
+  than taking the outboard slot. Trailing toolbar items lay out in declaration
+  order, which is the only thing deciding that.
+- **The button names the mode you're in**, icon and all, rather than saying
+  "View" and making you open it to find out. It wore "View" for about an hour
+  first; showing the state won. `.labelStyle(.titleAndIcon)` is load-bearing —
+  a toolbar label otherwise decides for itself, and the icon alone doesn't say
+  which of the two you're in.
+- **The modes are named for what you see**: "Covers", not "Standard", which only
+  said which one came first.
+- **Symbol names are checked against the set, not assumed** — a name that
+  doesn't exist renders as nothing at all. `checklist.unfilled` was caught that
+  way (the real name is `checklist.unchecked`), before the icon changed again to
+  `iphone.app.switcher`.
+- **Still a menu holding a picker, not a button that toggles**, because it's
+  where **sorting and grouping** go when they arrive — the two things the
+  roadmap still lists as missing from this screen.
+- **Compact isn't the standard row with the cover hidden.** The badge moves out
+  from under the author to the row's trailing edge; left where it was, the row
+  stays two lines tall and nothing is saved. Title and author are one line each
+  in compact, against the title's two in standard: a row that wraps isn't
+  compact.
+- Hiding the cover also means **no image is requested** for rows you scroll
+  past, which is the quiet half of why the mode feels lighter.
+- Persisted in `UserDefaults` (`LibraryRowStyle.storageKey`), because it's a
+  preference about reading a list rather than a mode to re-pick each visit. Not
+  in the backup, like every other device preference.
+
+### The year chip (added 2026-09-04)
+
+**A sub-filter of Finished, not a chip of its own.** It sits immediately after
+Finished, appears only while that chip is lit (`LibraryFilter.offersYear`), and
+is cleared by moving off it. It's the only chip that opens a menu — hence the
+chevron, the only thing saying it isn't a toggle. It reads "All years" or the
+year.
+
+- **`LibraryFilter.select(_:)` owns the hide-and-reset rule**, not the view.
+  Lighting any other chip clears `year`; a hidden chip still narrowing the list
+  with no visible control saying so is a bug you'd chase for a while. Nothing
+  else should assign `shelf` directly.
+- **Only years you actually *finished* a book in are offered** (`finishedYears`,
+  `isFinished`), newest first, so the menu can never filter to nothing. An
+  abandoned session carries an end date too, and a year offered on the strength
+  of a DNF would come back empty under Finished. It was briefly wider, back when
+  the chip stood on its own. A year whose sessions all belong to deleted books is
+  excluded for the same reason.
+- **A `Picker` inside the `Menu`**, which is what draws the checkmark against
+  the current year for free. `.menuOrder(.fixed)` keeps newest-first top-down.
+- **`.tint` on the `Menu`, matching the chip's foreground.** A menu colours its
+  label with the tint, overriding the label's own `foregroundStyle` — the same
+  trap the action button's chevron fell into.
+- **`String(year)`, never `Text(year)` or interpolation** — an `Int` formats
+  with grouping and the menu reads "2,026".
+- **A book belongs to every year it was finished in.** Per-session, not
+  per-book, so a book read in 2022 and again in 2026 appears under both.
+
 ### The filtering itself
 
-`LibrarySnapshot.books(shelf:matching:)`, in `Shared/` so it's harnessable.
+`LibrarySnapshot.books(matching:)` and `LibraryFilter`, in `Shared/` so they're
+harnessable.
+
+**Shelf, year and query are one value, not three bindings.** They used to be
+three `@State`s threaded from `RootView`, which made Home's "See N more" a
+three-line operation that was wrong if you forgot one — `LibraryFilter.showing(_:)`
+is that operation and can't forget. The empty state's "Show all books" clears
+both chips for the same reason, and its wording names whichever are lit, since
+either one alone can empty the list and the fix differs.
 
 - **Single-select**: lighting a chip unlights whichever was lit, and tapping the
   lit one clears it. A **nil `shelf` means everything, not nothing** — that's
@@ -560,11 +705,250 @@ the height.
 - The chip goes through `books(on:)`, so it means what the identically-named
   section means on Home.
 - Search composes on top (AND), matching title or author line.
-- Re-sorted A–Z after filtering, since `books(on:)` sorts by date added.
+- **Sorted newest first** (added 2026-09-03), matching Home's rows. It was A–Z;
+  a library that reshuffles alphabetically as it grows never settles, and the
+  book you just added is the one you're most likely to be after. *Which* date
+  that is depends on the shelf — see below. The sort lives in
+  `books(matching:)` rather than being left to `books(on:)` because a nil shelf
+  never goes through that, so this is the only path every chip state shares.
+  **Title breaks a tie** — two books added in the same second (a restore, an
+  import) would otherwise come back in file order.
 
 **Want to Read is a list, not a shelf** (see `isOnToReadList`), so a finished
 book put back on it answers to *both* those chips while its row still badges
 "Finished". That's the app's existing semantics, not a bug in this screen.
+
+### The count under the list (added 2026-09-06)
+
+A small secondary line at the end of the list: **"10 books", "1 book"**.
+`LibraryFilter.countLabel(_:)`.
+
+**It counts what's on screen, not what's in the library** — that's the question
+the chips just raised. Finished + 2026 says how many that was.
+
+- **An ordinary last row, not a `Section` footer.** A `.plain` list pins a
+  footer the same way it pins a header, and this is meant to sit at the end of
+  the books and scroll off with them — the same reason the chip bar is a first
+  row rather than a header.
+- **Absent when the list is empty**, where the empty state already says so in
+  more words, and absent on an empty library for the same reason.
+- **Its padding is asymmetric on purpose** (14 top, 36 bottom) and shouldn't be
+  tidied back into `.vertical`. The gap above already carries the last row's own
+  padding and its separator, so equal values put the label nearer the tab bar
+  than the books it counts, and it reads as belonging to the bar.
+- The singular is why the string is in `Shared/` and not in the view. "1 books"
+  is the kind of thing that ships and then sits there, because seeing it means
+  filtering down to exactly one and every fixture has more than one.
+- `^[\(count) book](inflect: true)` is the platform's answer and would be right
+  in a localised app, but it resolves through the string catalogue at runtime, so
+  what it does in an app with **no localisation at all** can't be checked
+  headlessly. The explicit branch can.
+
+### Finished sorts by finish date (changed 2026-09-06)
+
+`ordered(_:on:finishedIn:)` in `Shelf.swift`. **Finished sorts by when you
+finished; every other shelf sorts by when the book was added.** Newest first
+either way.
+
+Date added is the wrong key for that one shelf and only that one. Adding a book
+and finishing it are the same afternoon for something bought to read now, but
+they're years apart for a book that sat on the list — and decades apart for one
+added through *"I've already read this"*, which stamps `dateAdded` today. Sorted
+by date added, the shelf answering "what have I read lately" led with a 1997
+read because it was shelved on Tuesday.
+
+Every other shelf keeps `dateAdded` because it's the only date it has: Want to
+Read has no finish date by definition, and Currently Reading has one only once
+it stops being current. **No chip lit keeps it too** — a mixed list has no shared
+finish date to sort on.
+
+- **One function, so Home's row and Library's chip can't drift.** `books(on:)`
+  and `books(matching:)` both go through it; they draw the same shelf and have to
+  agree about its order.
+- **A re-read book sorts by the reading you're looking at.** `lastFinished(_:in:)`
+  takes a year, and that's the whole reason it takes one: a book read in 2022 and
+  again in 2026 belongs to both years, and under the 2022 chip it has to sort on
+  its *2022* reading. Using the later date would put it at the top of a list of
+  2022 on the strength of a date that isn't in 2022 and isn't on screen.
+- Unfiltered, it sorts by its **latest** finish — that's what "most recently
+  read" means for a book read twice.
+- **The `dateAdded` fallback is for a broken file, not a real state.**
+  `shelf(for:)` can't put a book on Finished without a finished session, and
+  `isFinished` requires the date. The fallback exists so a book restored from a
+  half-written backup sorts somewhere sensible instead of pinning itself to the
+  top.
+
+### Tapping an author (added 2026-09-04)
+
+An author's name on a book's page opens **Library, with that name in the search
+field**. `LibraryFilter.searching(author:)` is the jump, `AuthorLink` is the
+link, and `RootView.showAuthor` is what performs it.
+
+**That search field is the author view.** There is no author screen and no
+author record — authors are plain strings on a `Book`, Open Library's author
+keys aren't stored, and two editions can spell the same person differently.
+Searching text you can see is honest about that, and it leaves the name
+somewhere you can *edit* when the spelling is the problem. Two consequences,
+both wanted: it lands on **no shelf** (everything by one author spans Finished,
+Want to Read and the one you gave up on, and a lit chip would hide most of the
+answer), and it **matches titles too**, so tapping "Hannah Arendt" also turns up
+a biography of her.
+
+**Each name is a `.link` run in one `Text`, not a `Button` per author.** A book
+can have several, drawn as one comma-separated line wrapping in a column about
+200pt wide. A row of buttons doesn't wrap — SwiftUI has no flow layout — and
+stacking them vertically would push the status block down on exactly the books
+with the longest author lines. `Text` wraps natively. `AuthorLink.line(for:)`
+builds it in `Shared/`, Foundation-only, so the harness can check that it reads
+**character-for-character like `Book.authorLine`** and that "Unknown author" is
+deliberately *not* a link.
+
+- The URL is `hankreads://author/<name>`, **name in the path, not a query item**
+  — query decoding turns `+` into a space, and a name would come back wrong.
+  Round-tripped in the harness through `+ & % ? # /`, accents and non-Latin.
+- The scheme is **deliberately not registered in `Info.plist`**. These URLs are
+  built and consumed inside one screen; declaring it would let anything else on
+  the phone drive the Library tab.
+- **The `openURL` override is scoped to the author `Text`, not the screen.** On
+  the whole screen it would also intercept `BookNoteView`'s `shareddocuments://`
+  link out to Files, making a working feature depend on `.systemAction` falling
+  through correctly. Nothing but an author link can reach the handler, so
+  `.discarded` is the honest answer for anything else.
+- `showAuthor` reaches `BookDetailsView` as an **`@Entry` environment closure**,
+  not an initialiser parameter: that view is pushed onto Home's stack *and*
+  Library's, so a closure would mean a parameter on two views that neither uses.
+- It clears **Library's** stack (you asked for the author's other books; they're
+  on the list behind the book you tapped) and leaves **Home's** alone (going back
+  to Home should land where you left it).
+
+### Searching your own library is a Library re-tap (added 2026-09-07)
+
+**Tapping the Library tab while already on Library focuses its search field.**
+That's the whole gesture: no button, no mode, nothing new on screen. The
+alternative was a second tab-bar button, and the system won't give one — see the
+tab-bar gotcha for what a second `role: .search` tab actually does and why a
+long press on the existing one isn't reachable.
+
+- **It lives in `RootView.tabSelection`**, beside the plus's own re-tap, because
+  a second tap on the selected tab is only observable when the binding is
+  written with the value it already holds. Library can't see that, which is why
+  `searchingLibrary` is `RootView` state handed down as a `@Binding` rather than
+  `@State` on the screen that uses it.
+- **A pushed book is popped first.** One re-tap on a detail page means "go back
+  to the list", the way it does everywhere else on iOS; focusing a field on a
+  screen buried under a detail page would raise a keyboard over nothing. Search
+  is the tap after that.
+- **`isPresented` alone doesn't focus a field that already has text in it**,
+  and that was the first version's bug: with a query in the field, search is
+  usually still *presented* — you scrolled the keyboard away, but Cancel is
+  right there — so `isPresented = true` changed nothing and the re-tap did
+  nothing. Text in the field was precisely the case that failed. The fix is
+  `LibrarySearch.focusRequest`, a **counter rather than a flag** (a repeat
+  request has to be a *change* or the view never hears it), which Library turns
+  into **`.searchFocused`** — the modifier that raises the keyboard on a field
+  already on screen. Both are still set: `isPresented` for a field that isn't
+  active yet, focus for one that is.
+- **It arrives with the old query selected** (2026-09-07), so the next keystroke
+  replaces it and one tap keeps it. `.searchSelection(_:)` — native since iOS
+  26, and the reason this isn't a `UITextField.textDidBeginEditing` observer
+  reaching for the `UISearchTextField` behind the modifier. The selection is
+  applied **when the field takes focus, not when the re-tap asks for it**:
+  taking focus resets the selection, so a range set a render earlier is thrown
+  away. It's gated on `selectsAll`, consumed on arrival, so tapping into the
+  field by hand still puts the caret where you tapped. And it's cleared when
+  focus is lost — a `TextSelection` holds `String.Index`es into the text it was
+  built from, and Cancel empties the field.
+- **The keyboard's Search key dismisses the keyboard**, and making that work on
+  an *empty* field took a UIKit trait. `UISearchTextField` ships with
+  `enablesReturnKeyAutomatically` on, so UIKit greys the key out whenever the
+  field is empty and the tap produces nothing at all — no submit reaches
+  SwiftUI, which is why `.onSubmit(of: .search)` couldn't do this alone. The
+  field arrives from `UITextField.textDidBeginEditingNotification` rather than
+  being dug out of the view hierarchy (`searchReturnKeyAlwaysEnabled()`), and
+  the observer ignores anything that isn't a `UISearchTextField` — which in this
+  app is Library's field and nothing else, since `SearchView` builds its own
+  `TextField`. Submit on an **empty** field leaves search altogether — nothing
+  was typed, so there's no result to stay for. With a query it only drops the
+  keyboard: dismissing outright takes the field, and on some paths the query
+  with it, so the list you just searched for would disappear along with the
+  keyboard. Cancel is still the way to clear a search.
+- **`.searchable(text:isPresented:)` is the same overload the author jump
+  deliberately avoids.** Presenting programmatically raises the keyboard over
+  the results, which is wrong when you arrived to *read* a filtered list and
+  right when you arrived to *type* — one API, two intents, and the only thing
+  separating them is which of the two entry points set the flag.
+- **Both jumps clear it** (`showEverything`, `showAuthor`). It's the fourth
+  thing those two reset, for the same reason as the other three: a landing that
+  inherited a focused field would put a keyboard over the list it was asked to
+  show.
+- Nothing announces it, like the count beside a section title. The search field
+  is visible and tappable on the Library screen anyway — this only saves the
+  reach.
+
+## Owning a book (added 2026-09-07)
+
+`Book.owned`, toggled by a round button on BookDetails **beside the split
+button's chevron** — `books.vertical.fill` when you own it, an empty `circle`
+when you don't. That's the whole interface: no label, no confirmation, no HUD.
+The state you're looking at is the state it's in, and the button changing under
+your thumb is the feedback.
+
+- **It's orthogonal to everything else.** You can own a book you haven't read,
+  want to read one you don't own, and finish a library copy you never owned. So
+  it's a plain flag that touches no session, and `shelf(for:)` stays derived
+  from sessions alone — asserted in the harness, since "owning moves a book"
+  would be a quiet disaster.
+- **`Book` has a hand-written `init(from:)` now, and this is why.** Swift's
+  synthesized decoding **ignores a property's default value** — a missing key is
+  an error, not a fallback (verified in a scratch harness, not assumed). Adding
+  a non-optional `owned` with a synthesized decoder would have made every
+  existing backup, and the cache on the phone, undecodable in one step. The
+  initialiser decodes that one key with `decodeIfPresent`.
+  - **Encoding stays synthesized**, which is what keeps the two halves in step:
+    the keys in the decoder *are* the property names, exactly as `encode(to:)`
+    writes them.
+  - A property added later and forgotten in that initialiser **won't compile**
+    ("used before initialized"). That's the failure mode worth having — a
+    hand-written `CodingKeys` would silently stop encoding it instead, which is
+    data loss you'd find months later.
+  - Proven against the real thing: the simulator's `library-cache.json`, written
+    before the field existed, decodes with today's model — 4 books, 5 sessions,
+    all reading as unowned.
+- **`BookActionButton` is generic now** (`Trailing: View`), so the toggle rides
+  in the action row to the right of the chevron rather than being pushed to the
+  far edge by that row's own trailing `Spacer`. Home's card passes nothing and
+  is unchanged. The shared look moved to **`BookActionStyle`** — a generic type
+  can hold no static stored properties, and anything sitting in that row has to
+  wear the same glass and the same 34pt circle or it reads as borrowed from
+  another screen.
+- **No `announce`**, unlike every other `LibraryStore` action. The HUD is for
+  changes with no visible result; this one's result is the icon you just tapped.
+
+### Owned and Unowned are shelves too
+
+Both are `Shelf` cases, so they're sections you can tick onto Home in
+`EditHomeView`, and they get the cap, the *See N more* tile and the count beside
+the title for free.
+
+- **They arrive hidden**, and so does any shelf added later: `HomeLayout.init`
+  appends cases it has never seen to the end of a stored order rather than
+  rejecting it, and `visible` names what's *shown*, so a layout you arranged
+  before today keeps its order and gains two unticked rows. Harnessed against a
+  layout stored with only the original four.
+- **They overlap everything else and partition each other.** An owned finished
+  book is on both Owned and Finished — owning says nothing about reading — but
+  no book is on both Owned and Unowned. That makes three of the six sections
+  lists rather than shelves (Want to Read was already one).
+- **They're chips in Library as well, and that isn't optional.** A Home row past
+  `homeLimit` ends in *See N more*, which opens Library with that shelf's chip
+  lit; a chip that doesn't exist can't light, and the tab would land quietly
+  filtered with no visible control saying so. Same failure the year chip avoids.
+  The row is five chips long now and scrolls further — the cost of the jump
+  landing somewhere truthful.
+- **They close the one gap in the chip row.** A book you're in the middle of
+  used to answer to no chip at all (Currently Reading has none, deliberately);
+  it now turns up under Owned or Unowned like everything else. Currently Reading
+  still has no chip.
 
 ## Long-press menus on books (added 2026-09-03)
 
@@ -682,6 +1066,38 @@ grant: Settings → Obsidian → pick the vault folder, which mints a
   handler is load-bearing: if a future iOS drops it, the button reports failure
   and shows the path instead of doing nothing. The URL is built through
   `URLComponents` so spaces in note names get percent-encoded.
+
+### Connecting a vault goes through an intro screen (added 2026-09-03)
+
+Settings' button reads **"Connect an Obsidian vault"** and opens
+`ObsidianIntroView` — the **"What's New" layout Apple uses after an update**:
+big symbol, large centred title, three symbol-plus-paragraph rows, one prominent
+button pinned to the bottom. Continue hands over to the folder picker; swiping
+the sheet away doesn't.
+
+**There is no system component for this, confirmed against the iOS 26.2 SDK.**
+Nothing in SwiftUI, UIKit or any framework in the SDK vends a what's-new,
+onboarding or welcome sheet — the only "Onboarding" symbols in the whole SDK
+belong to Matter's setup payloads. Apple's own screens come from a private
+framework. Don't go looking again; this one is hand-built on purpose.
+
+Two bits of wiring are load-bearing:
+
+- **The picker is raised from the sheet's `onDismiss`, not from inside it.** A
+  `fileImporter` presented from the intro would sit on a hierarchy that's on its
+  way out. Continue sets `pickingVaultAfterIntro` and dismisses; `onDismiss`
+  reads the flag — and checks it rather than assuming, since it runs for *any*
+  sheet and a swipe-away must leave the picker alone.
+- **`.sheet(item:)`, one for both screens**, replacing the old
+  `.sheet(isPresented: $restoring)`. Same rule as the single `.fileImporter`
+  right above it: a second `.sheet(isPresented:)` in the same hierarchy never
+  presents. That's already bitten this file once.
+
+The three points are choosing the folder (there's no path to type — it's
+Obsidian's own iCloud container), filename matching (case-insensitive,
+subfolders searched, nothing to link by hand), and **read-only**, stated plainly
+before the grant rather than after. "Choose a different folder…" on an
+already-connected vault skips the intro.
 
 ### Rendering
 
@@ -863,7 +1279,13 @@ the folder has a plain folder icon, not the app's.**
 
 - `Shared/` — compiled into **both** targets; keep it Foundation-only.
   - `Book.swift`, `ReadingSession.swift` — the two stored types.
-  - `Shelf.swift` — the derived shelf + snapshot queries.
+  - `Shelf.swift` — the derived shelf + snapshot queries, plus Home's
+    ten-per-shelf cap (`homeLimit`, `homeShelf(_:)`).
+  - `TitleCase.swift` — title-casing applied once, by `makeBook`, on add.
+  - `LibraryFilter.swift` — Library's shelf/year/search value, the query it
+    drives, and the years the year chip offers.
+  - `AuthorLink.swift` — the author line as an `AttributedString` with each name
+    linked, and the URL scheme those links use. Foundation-only on purpose.
   - `LibrarySnapshot.swift` — wire format, `Mutation`, `apply`, `WireFormat`
     (ISO-8601 on both ends — a mismatch here silently corrupts every timestamp).
 - `HankReads/Services/OpenLibraryClient.swift` — search, editions, blurb,
@@ -884,11 +1306,24 @@ the folder has a plain folder icon, not the app's.**
   library data, so it isn't in the backup file and doesn't follow a restore.
 - `HankReads/App/SearchLanguage.swift` — the language you search in. Another
   `UserDefaults` preference; MARC codes and the rule for unlabelled editions.
+- `HankReads/App/LibraryRowStyle.swift` — standard or compact rows in Library.
+  A `UserDefaults` preference, same deal as `Appearance`.
+- `HankReads/App/LibrarySearch.swift` — whether Library's search field is
+  focused and what's selected in it. Not a preference and not stored; it's here
+  because it's a small value type rather than a screen, and because `RootView`
+  owns it on Library's behalf.
+- `HankReads/Views/Components/SearchReturnKey.swift` — the one UIKit trait
+  Library's search field needs: an always-live Search key, so an empty field can
+  still dismiss the keyboard.
 - `HankReads/Views/` — `RootView` (tab bar), `HomeView`, `EditHomeView` (**the
   one UIKit screen** — a `UITableView` for its reorder feel), `SearchView`, `EditionPickerView`, `BookDetailsView`, `SessionSheets` (finish /
-  abandon / edit session / edit book), `LibraryView` (search + shelf chips),
-  `SettingsView`, `RestoreBackupView` (picking a backup file),
-  `Components/{BookCover,StarRating}`.
+  abandon / edit session / edit book), `LibraryView` (search + shelf and year chips, and the same Settings gear Home
+  carries — one `.sheet(isPresented:)` is safe there because it's the only
+  presenter on that screen),
+  `SettingsView`, `ObsidianIntroView` (the what's-new screen behind "Connect an
+  Obsidian vault"), `RestoreBackupView` (picking a backup file), `BookNoteView`
+  (the vault note on a book's page),
+  `Components/{BookCover,StarRating,ExpandableText}`.
 
 ## Home shelves stop at ten (added 2026-09-03)
 
@@ -904,6 +1339,9 @@ sideways, and Library is already the screen with the field and the chips.
 - **The section header counts `total`, not the tiles.** The number beside the
   title is how many books are on the shelf; quietly capping it at 10 would be a
   lie the row itself contradicts.
+- **The ten are the front of the shelf's own order**, so the Finished row shows
+  the ten you finished most recently — not the ten most recently added. See
+  *Finished sorts by finish date*.
 - **Currently Reading is uncapped** — it renders as hero cards, not a horizontal
   row, so there's no end of a scroll to put a button at. If it ever needs one it
   needs a different design, not this one.
@@ -916,17 +1354,54 @@ sideways, and Library is already the screen with the field and the chips.
 ### Getting there needs three things, not one
 
 `RootView.showEverything(_:)` owns it, because changing tabs and lighting
-Library's chip are both outside Home's reach. **Library's `selectedShelf` and
-`searchText` are `@Binding`s from `RootView`**, not its own `@State`, for this.
-Missing any of the three lands you somewhere else entirely:
+Library's chip are both outside Home's reach. **Library's `LibraryFilter` is a
+`@Binding` from `RootView`**, not its own `@State`, for this. Missing any of the
+three lands you somewhere else entirely:
 
 - **`libraryPath = []`** — otherwise the tab restores whatever book detail was
   pushed last and the list is never seen.
-- **`librarySearch = ""`** — Library keeps its query between visits, so a
-  leftover search silently filters the shelf you just asked for.
+- **`libraryFilter = .showing(shelf)`** — a *replacement*, not an assignment to
+  `.shelf`. Library keeps its filter between visits, so a leftover search or
+  year chip would silently narrow the shelf you just asked for. That the three
+  filters are one value is what makes this impossible to half-do.
 - **`lastBrowsedTab = .library`** — this assigns `selection` directly rather
   than going through `tabSelection`, so closing search afterwards would
   otherwise return to Home.
+
+### The count beside a section title is the same door (added 2026-09-07)
+
+Tapping the number in a `SectionHeader` runs the **same `showEverything(shelf)`**
+as the *See N more* tile. It's a shortcut, not a control: `SectionHeader` takes
+an optional `showEverything` and, when it's nil, prints the count exactly as
+before.
+
+- **Nothing about it looks tappable, on purpose.** No accent colour, no chevron,
+  no chrome — it has to keep reading as a count first, and it's asked to be
+  discovered rather than advertised. Nothing is lost by never finding it: the
+  overflowing shelves still have the tile, and Library is a tab away.
+- **It's the only jump a short shelf has.** Under `Shelf.homeLimit` there is no
+  *See N more* tile at all, so on a five-book shelf this is the one way from the
+  heading to that shelf in Library.
+- **The hit area is padded out and straight back in** — `.padding(10/12)`, then
+  `.contentShape(.rect)`, then the same padding negated. Two digits at
+  subheadline is about 16pt across, half of a usable target; the negative
+  padding gives the layout back its original size, so the number doesn't shift
+  and the `firstTextBaseline` the header aligns on doesn't move. The 12pt of
+  slop on the left overlaps the title's frame by 4 — harmless, since the title
+  takes no taps.
+- **A tap gesture rather than a `Button`.** A `Button` is the more honest
+  control, but its label is laid out by the button style, and this number is
+  baseline-aligned against a `.title3` title — a style that resolves the
+  baseline differently moves the count visibly. The gesture can't. The cost is
+  the trait, which is why `.accessibilityAddTraits(.isButton)`,
+  `.accessibilityLabel` ("See all 12 in Finished" — "12" alone names no
+  destination) and `.accessibilityAction` are all three there. Same trade-off,
+  and the same fix, as `CurrentlyReadingCard`'s whole-card tap.
+- **The number you tap is the number you land on**, across every shelf and
+  fixture in the harness: the header prints `homeShelf(shelf).total` and the
+  line under Library prints `books(matching: .showing(shelf)).count`. Different
+  screens, different functions — a heading saying 12 that opens a list saying 11
+  would be worse than no shortcut at all.
 
 ## Home is arranged, not fixed (added 2026-08-31)
 
@@ -1202,9 +1677,23 @@ either way; the harness is what caught it.)
   the tab bar renders that label into a tab-bar image, so a `plus` with
   `.rotationEffect(.degrees(isSearching ? 45 : 0))` just snapped instead of
   turning into an `xmark`. **Confirmed on device, not assumed.** The icon is
-  therefore a static `magnifyingglass`, which needs no state change to be
-  legible. Animating it at all would mean giving up `role: .search` for a
-  hand-placed button — a bad trade for a 45° spin.
+  therefore static — a `plus` since 2026-09-07, titled "Add a book" — which
+  needs no state change to be legible. Animating it at all would mean giving up
+  `role: .search` for a hand-placed button — a bad trade for a 45° spin.
+- **Only one button can sit outside the capsule, and it can't be long-pressed.**
+  Measured 2026-09-07 in a throwaway probe app, when a second tab-bar button for
+  library search was on the table. A **second `role: .search` tab renders inside
+  the capsule** as an icon-only item, not beside the first, and
+  **`.tabPlacement(.pinned)` doesn't move it** (`UITab.Placement.pinned` is
+  about the customizable iPad bar). Intercepting that in-capsule tab would bring
+  back the capsule slide above. **A long press isn't reachable either**: the
+  complete modifier set on `Tab` is `badge`, `accessibilityLabel/Value/Hint`,
+  `customizationID/Behavior`, `tabPlacement`, `defaultVisibility`,
+  `sectionActions`, `draggable`, `dropDestination`, `springLoadingBehavior` —
+  no gestures, no context menu, and UIKit's `UITab` has none either. Adding one
+  means finding the `UITabBar` in the hosted hierarchy and attaching a
+  recognizer by hand, which is the same fight as the two failures above. Hence
+  the Library re-tap.
 - **The browsing tabs' `NavigationStack` paths live in `RootView`**, not inside
   `HomeView` / `LibraryView`. Adding a book has to leave search *and* land on
   the new book's page, which means pushing onto a stack the search tab doesn't
@@ -1215,6 +1704,14 @@ either way; the harness is what caught it.)
   `path.removeAll()` the next visit reopens on the old query, still sitting on
   the edition picker. Reset happens *after* the tab switch: popping the picker
   while it's on screen animates a pop the user watches on the way out.
+- **The keyboard's Search key means the same thing on both search screens.**
+  Nothing typed: leave (2026-09-07) — `SearchView` calls `leave()`, not
+  `cancel()`, since an empty field has nothing to forget, and Library dismisses
+  its field. With a query: only the keyboard goes, because both screens search
+  as-you-type and the results underneath are the reason you're there. The two
+  fields need different plumbing to get there — Library's is a
+  `UISearchTextField` whose Search key is dead while empty (see the re-tap
+  section) and this one is a plain `TextField`, whose key is live by default.
 - **`SearchView` is tab content, not a presentation.** So
   `@Environment(\.dismiss)` is inert inside it; Cancel and a finished add both
   call an explicit `onClose`, which restores the previously selected tab.
@@ -1242,6 +1739,16 @@ either way; the harness is what caught it.)
   every headless harness (house-wide gotcha). Top-level *statements* are
   MainActor-isolated under Swift 6, but top-level **`func` declarations are
   not** — annotate helpers `@MainActor` when they touch the store.
+- **A `RawRepresentable` that also declares `Equatable` gets `==` from its raw
+  value, not a memberwise one.** The standard library's
+  `==` for `RawRepresentable where RawValue: Equatable` satisfies the
+  conformance, so no memberwise `==` is synthesised and equality becomes
+  whatever the encoded form says. `HomeLayout` hit this: its `rawValue` is
+  `JSONEncoder` output, **whose key order is not promised and genuinely varies
+  run to run**, so two identical layouts compared unequal about a quarter of the
+  time (2026-09-04). Fixed with an explicit `==` *and* `.sortedKeys`, since the
+  unstable string was also churning `@AppStorage`. Spell `==` out on any type
+  that's both.
 - **`@Observable` store + `.environment`**, matching the rest of the family:
   inject with `.environment(store)`, read with
   `@Environment(LibraryStore.self)`.
@@ -1268,18 +1775,26 @@ swiftc -swift-version 6 -o mdtest main.swift \
 
 # Backup folder: naming, listing, the guards, refusing the vault
 swiftc -swift-version 6 -o backuptest Shared/*.swift main.swift \
-  HankReads/Services/{LibraryBackup,ObsidianVault}.swift
+  HankReads/Services/{LibraryBackup,ObsidianVault,LocalCache}.swift
 
 # Home layout: normalisation, the JSON raw value, ticking, dragging
 swiftc -swift-version 6 -o layouttest Shared/*.swift \
   HankReads/App/HomeLayout.swift main.swift
 
 # Search language: codes, names, the display fallbacks, and the live filter
-swiftc -swift-version 6 -o langtest main.swift Shared/Book.swift \
+swiftc -swift-version 6 -o langtest main.swift Shared/{Book,TitleCase}.swift \
   HankReads/App/SearchLanguage.swift HankReads/Services/OpenLibraryClient.swift
 
-# Library chips, search composing with them, and Home's ten-per-shelf cap
-swiftc -swift-version 6 -o filtertest main.swift Shared/*.swift
+# Title casing: the rules, the never-lower property, and where makeBook applies it
+swiftc -swift-version 6 -o titletest main.swift Shared/*.swift \
+  HankReads/App/SearchLanguage.swift HankReads/Services/OpenLibraryClient.swift
+
+# Library's chips (shelf + year), search composing with them, Home's cap,
+# author links round-tripping, owning a book, and the Home layout migration
+# (which is why `HomeLayout.swift` is in here — the layout harness's own source
+# is gone)
+swiftc -swift-version 6 -o filtertest main.swift Shared/*.swift \
+  HankReads/App/HomeLayout.swift
 
 # Book actions: what each state offers, and what performing one does
 swiftc -swift-version 6 -o actiontest main.swift Shared/*.swift \
@@ -1295,6 +1810,12 @@ swiftc -swift-version 6 -o covertest main.swift Shared/*.swift \
   HankReads/App/SearchLanguage.swift HankReads/Store/LibraryStore.swift \
   HankReads/Services/{LocalCache,OpenLibraryClient}.swift
 ```
+
+**The build lines above are the durable part — the harness sources are not.**
+They live in a session scratchpad that gets pruned between sessions; three
+(`layouttest`, `covertest`, `backuptest`) are currently binaries with no source
+beside them, so a change touching what they cover means rewriting them from the
+comment above each line.
 
 **Top-level `check`/`equal` helpers that mutate a top-level counter must be
 `@MainActor`.** Top-level *statements* are MainActor-isolated under Swift 6 but
@@ -1360,7 +1881,8 @@ scratch directory is a good enough stand-in for a picker grant.
   it on closing the app; and **restoring onto a second device** — a fresh install
   reading a backup written by another phone and adopting it. That last one is the
   entire point of the feature and it works.
-- *Home layout:* 80 checks. `default` is the old `Shelf.sections` exactly;
+- *Home layout:* 80 checks, **run 25 times over** after the equality fix below,
+  since the bug it caught only showed up in about one run in four. `default` is the old `Shelf.sections` exactly;
   normalisation drops duplicates, appends missing cases and turns an empty order
   into `allCases`; the JSON raw value round-trips through four shapes and is
   stable between calls, with a set built in a different order encoding
@@ -1372,6 +1894,8 @@ scratch directory is a good enough stand-in for a picker grant.
   (all 16) lands where `UITableView`'s post-move indices say it should, leaving
   visibility untouched; a hidden shelf drags like any other and reappears where
   it was dropped; and a malformed permutation is normalised rather than obeyed.
+  The round-trip check is what surfaced the `RawRepresentable`/`Equatable` trap
+  in the Gotchas above — intermittently, which is how that kind of bug arrives.
 - *Search language and edition paging:* 171 checks. Codes are the bibliographic ones and every one
   round-trips; `""` decodes to `.any`, which is why unset can't fall back to it;
   an unknown code returns nil. Names come from `Locale` and **not one falls back
@@ -1414,7 +1938,7 @@ scratch directory is a good enough stand-in for a picker grant.
   no-op for an empty batch, and reduces to `sorted` on an empty wall. Live, the
   same holds against Crime and Punishment: every cover from the first page keeps
   its position and the 208 that arrive go in behind them.
-- *Library filter chips and Home's cap:* 65 checks, against a snapshot holding one book per
+- *Library filter chips, Home's cap, author links, shelf order, the count, and owning:* 233 checks, against a snapshot holding one book per
   shelf plus the two awkward ones — a finished book put back on the to-read
   list, and one never opened whose `wantToRead` flag is already cleared.
   (`wantToRead` in those fixtures mirrors what `LibraryStore` actually leaves
@@ -1427,6 +1951,57 @@ scratch directory is a good enough stand-in for a picker grant.
   title and author, case-insensitively and on partials, composes within a chip,
   and whitespace isn't a search. An empty library, and an empty chip in a
   non-empty one, both yield nothing rather than falling back to everything.
+  **Newest-added first, and provably not alphabetical**, with each chip in the
+  same relative order as the unfiltered list, and same-second additions falling
+  back to A–Z case-insensitively. **Finished sorts by finish date instead**
+  (2026-09-06), against a fixture where date added and finish date disagree on
+  every book and mostly point opposite ways: the five come back newest-finished
+  first, the book shelved *most* recently is last because it was read in 2019,
+  the one shelved first leads because it was read last month, and the resulting
+  order is checked to be **not** the date-added order. Home's row is asserted to
+  be the same list in the same order, so the two can't drift. Under the year
+  chip, 2026 and 2022 each sort within themselves — the re-read book leads 2026
+  and trails 2022, which is the check that fails if `lastFinished` ignores the
+  year and uses the later date. Want to Read, Did Not Finish and no-chip-lit are
+  each confirmed **unchanged** on date added. `lastFinished` returns the later of
+  two readings, the one inside a year when asked, nil for a year with no reading,
+  and **nil for an abandoned session** — which carries an end date and must not
+  count. Books with no sessions at all fall back to date added rather than
+  file order. **The count label** covers the singular, the plural, zero (never
+  drawn, but "0 book" is one line to rule out) and four-figure grouping, then
+  goes through the real filter rather than a hand-counted number: a shelf, the
+  year narrowing it, a search narrowing it to one, and no chip lit counting the
+  whole library. **The header's count is checked against the list its tap opens**
+  (2026-09-07) for every shelf of three different libraries — the mixed one, the
+  23-book shelf and the finish-date fixture — including the case that makes the
+  claim worth checking: an overflowing shelf whose header says 23 while the row
+  drew 10 lands on "23 books". **Owning** (2026-09-07) is checked where it can
+  actually break: a book stored before the field existed decodes, reads as not
+  owned, and keeps every other field; a new book starts unowned; owned and
+  not-owned both survive a round trip through the *synthesized* encoder, as does
+  a book with every optional filled — the check that catches a typo in the
+  hand-written decoder's key list; and owning a book moves neither its shelf nor
+  what the chips return. **The Owned and Unowned shelves** hold exactly the
+  books they name, partition the library exactly (disjoint, and summing to every
+  book), overlap the derived shelves as intended — an owned finished book is on
+  both — sort newest-added-first like every shelf but Finished, and are empty
+  and hidden rather than an empty heading when nothing is owned. Between them
+  the chips now reach **every** book, closing the gap where a book being read
+  answered to no chip. **The layout migration** is checked against a `HomeLayout`
+  stored with only the original four: the arranged order survives, the two new
+  shelves are appended, both arrive hidden, and every shelf is still present
+  exactly once. (This is why `filtertest` compiles `HomeLayout.swift` — the
+  layout harness's own source didn't survive the session it was written in.) **The chips are the curated three**, Finished
+  first, with the Currently Reading *shelf* still intact for Home and the book
+  being read reachable only by clearing the chips — stated as a check rather
+  than left to be found. **The year chip:** years come back newest first and only
+  from finished sessions — the year you abandoned a book, an active session's
+  year, and a year belonging only to a deleted book are all correctly absent. A
+  book read in 2022 and 2026 answers to **both** years. `offersYear` is true for
+  Finished and no other shelf; moving off Finished clears the year while leaving
+  the search you typed, clearing Finished does too, and re-lighting it keeps the
+  year. All three filters compose, and `showing(_:)` provably drops a stale year
+  and search rather than carrying them into the jump.
   **Home's ten-per-shelf cap** on a 23-book shelf: ten tiles and thirteen more,
   shown + overflow summing to the shelf with nothing dropped between them, the
   header still reading 23, and the ten being the *front* of `books(on:)`
@@ -1435,6 +2010,34 @@ scratch directory is a good enough stand-in for a picker grant.
   lone button — and every shelf's chip provably reaches at least what its row
   was hiding, including the 23 the trimmed row didn't draw. A leftover search
   would have shown 1 of those 23, which is what `showEverything` clears.
+  **Author links** (added 2026-09-04) round-trip a name through the URL and back
+  byte-identically — `+` surviving as `+` is the reason the name rides in the
+  path rather than a query item — across `& % ? # /`, a comma, accents and
+  non-Latin, with an empty or all-whitespace name making no link at all. Five
+  foreign URLs read as **not ours**, including `BookNoteView`'s
+  `shareddocuments://` and our own scheme with the wrong host: a false positive
+  there would swallow a real link. The linked line is checked *against*
+  `Book.authorLine` rather than against a literal, one author and two, so the two
+  can't drift; "Unknown author" is confirmed unlinked, and a blank entry from an
+  old backup still prints while not being tappable. The jump carries the name and
+  **no shelf and no year**, one author out of two still matches (`authorLine` is
+  a joined string), and a book *about* the author is confirmed to turn up —
+  documented consequence, not an accident.
+- *Title casing:* 90 checks. The ask itself ("The origins of totalitarianism"),
+  minor words staying down mid-title, first and last words capitalised whatever
+  they are, and clauses restarting after `: ; . ? ! —` and after an opening
+  bracket or quote. **The never-lower property is checked as a property**, over
+  a corpus of seventeen titles: same character count, and every character either
+  identical or the uppercase of what it was — so NASA, McCarthy, iPhone, SPQR,
+  eBay and an ALL-CAPS title all survive by construction rather than by example.
+  Also idempotent over that corpus (applying twice equals once). Punctuation
+  rides along (`(the sequel)`, `"a study in scarlet"`, `don't`, `catch-22`,
+  `1984`, `l'étranger`); hyphenated compounds split part by part; spacing is
+  preserved, including a double space, a leading tab, and an all-whitespace
+  title. Through the client: `makeBook` cases the edition's title, the work's
+  when the edition has none, and the work's when there's no edition — while the
+  `WorkResult` and `Edition` themselves keep the API's casing, and
+  `changingEdition` leaves a stored title alone.
 - *Book actions:* 55 checks. Every option has a label **and** a symbol (a blank
   either side draws an empty menu row). All four states pin what they offer:
   never-opened → start / "Already read"; reading → finish / the two ways out;
@@ -1477,7 +2080,10 @@ scratch directory is a good enough stand-in for a picker grant.
 **Not yet exercised:**
 - **Anything requiring a tap.** The terminal has no accessibility permission, so
   the simulator can't be driven; screens were verified by temporarily rooting
-  the app at them. Untapped: the tab-bar "+" interception, the BookDetails
+  the app at them. Untapped: the tab-bar "+" interception, **both tab re-taps**
+  (closing search, and Library's jump into its search field — the re-tap itself
+  is confirmed working, but **whether the old query really arrives highlighted**
+  rather than with a caret at the end is a look), the BookDetails
   split-button **dropdown menu**, all four sheets (finish / abandon / edit
   session / edit book), the **interactive `StarRating` drag**, pull-to-refresh,
   the **long-press menus** (the options are covered headlessly, but the press
@@ -1489,7 +2095,47 @@ scratch directory is a good enough stand-in for a picker grant.
   headlessly but whose placement, `.toggleStyle` selected state,
   and sideways scroll all need a thumb. The scroll behaviour especially: the
   first attempt at this bar broke scrolling in a way no harness would have
-  caught.
+  caught. The **year menu** is in the same position twice over: what it offers
+  and what it clears are covered, but the chevron's read-as-a-menu, the
+  `Picker`'s checkmark, whether `.tint` really keeps the label from going
+  accent-blue, and how the chip appearing and disappearing beside Finished
+  *animates* are all eyes-only.
+  - **Home's "See N more" and the jump it makes.** The cap, the remainder and
+    the filter replacement are covered headlessly; the tile's look at the end of
+    a row, and whether the tab change lands on a visibly-lit chip rather than a
+    pushed detail page, are taps.
+  - **The View menu and compact rows.** Nothing here is harnessable — it's two
+    layouts and a menu. Worth watching: whether a compact row is comfortably
+    tappable at two lines of text, whether the badge crowds a long title before
+    it truncates, and whether the "View" button sits well opposite the gear.
+  - **Ticking Owned or Unowned onto Home.** The shelves, the chips and the
+    layout migration are covered headlessly; the edit sheet listing six rows
+    instead of four, and how a two-word title sits in a section header, are
+    looks.
+  - **The owned toggle.** The flag, its decoding and its independence from the
+    shelf are covered headlessly; whether a `circle` and a `books.vertical.fill`
+    read as the same control in two states — and whether the third round button
+    crowds the action row — is a look.
+  - **Tapping the count beside a section title.** That both numbers agree is
+    covered headlessly; the tap is not. Two things to watch: whether a target
+    padded out and negated is genuinely hittable on a one-digit count, and
+    whether the padding really nets to zero — if the count sits a hair off the
+    title's baseline, that modifier stack is why.
+  - **The count under the list.** The string and the number are covered
+    headlessly; whether a footnote-sized secondary line reads as a summary or as
+    a stray row at the end of the books is a look.
+  - **Tapping an author.** The URL round trip, the linked line and the filter it
+    produces are covered headlessly; everything visual is not. Three things to
+    actually watch: whether a `.link` run inside a `Text` reads as tappable at
+    subheadline size against `.secondary` commas, whether the tap target is big
+    enough for a short name, and — the one most likely to disappoint — **whether
+    the populated search field is actually visible on arrival**. It's plain
+    `.searchable(text:)`, so the field shows the name without stealing focus,
+    which is what we want; but if it turns out to be scrolled out of sight under
+    the large title, a filtered list with no visible cause is the exact failure
+    this file keeps warning about. The fix, if so, is the `isPresented:`
+    overload — which was skipped on purpose, because presenting search
+    programmatically also raises the keyboard over the results you came to see.
   - **Edit Home is entirely in this category.** The tick is a SwiftUI `Button`
     inside a `UIHostingConfiguration` cell in an editing table — controls in a
     cell's content view keep working while a table edits, which is why the tick
@@ -1506,9 +2152,14 @@ scratch directory is a good enough stand-in for a picker grant.
     through the real store, but opening the ⋯ menu, the sheet's own Cancel, the
     *Current Edition* disabled state, and whether the book's own edition is
     actually found and selected on a real work all need a thumb.
-- **The Obsidian folder picker.** The parser, the title matching, and the
-  read-only guarantee are covered headlessly, but choosing a vault needs a tap,
-  and the harness runs against a scratch folder rather than real iCloud.
+- **The Obsidian folder picker, and now the intro screen in front of it.** The
+  parser, the title matching, and the read-only guarantee are covered
+  headlessly, but choosing a vault needs a tap, and the harness runs against a
+  scratch folder rather than real iCloud. `ObsidianIntroView` has **no headless
+  coverage at all** — it's layout and a hand-off. The part to actually watch is
+  whether the folder picker really appears after the sheet closes: it's raised
+  from `onDismiss`, and a presentation that silently no-ops is exactly this
+  file's known failure mode.
 - **The backup folder picker, and anything genuinely iCloud.** Same limitation:
   the harness uses a scratch directory, so a real grant into iCloud Drive, the
   `.icloud` placeholder path against actual eviction, and
@@ -1605,8 +2256,11 @@ the Retired section.
 
 ## Roadmap (not yet built)
 
-- **The Library tab** — still short of a design. It searches, filters by shelf
-  (see below) and sorts A–Z; **sorting options and grouping** are what's left.
+- **The Library tab** — searching, shelf chips, a year chip under Finished,
+  newest-added-first, and the landing spot for a tapped author name. **Sorting
+  options and grouping** are what's left; a sort control is the obvious next
+  one, since the order is fixed in `books(matching:)` with no way to change it
+  from the screen — and the *View* menu is now the place to put it.
 - **Reading progress** — a current-page field on the active session, which is
   the most obvious thing the spec leaves out.
 - **Barcode scanning** to add a book by pointing the camera at its ISBN.

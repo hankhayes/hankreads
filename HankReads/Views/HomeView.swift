@@ -297,7 +297,10 @@ private struct ShelfRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: shelf.title, count: content.total)
+            // The count is the row's second way into Library, and the only
+            // one a shelf under `Shelf.homeLimit` has — there's no *See N more*
+            // tile when everything already fits.
+            SectionHeader(title: shelf.title, count: content.total, showEverything: showEverything)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 16) {
@@ -386,23 +389,66 @@ private struct SeeMoreTile: View {
     }
 }
 
+/// A section title with the size of the shelf beside it.
+///
+/// **The number is a shortcut into Library** when `showEverything` is given
+/// (added 2026-09-07): tapping it opens this shelf whole, the same place *See N
+/// more* goes. It stays dressed as a count — no accent colour, no chevron —
+/// because being legible as a number is its first job, and every shelf is
+/// reachable without it. Nothing is lost by never finding it.
 struct SectionHeader: View {
     let title: String
     var count: Int?
+
+    /// Nil leaves the count as plain text, which is what a header with no shelf
+    /// behind it wants.
+    var showEverything: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title)
                 .font(.title3.weight(.semibold))
             if let count {
-                Text("\(count)")
-                    .font(.subheadline)
-                    .foregroundStyle(.tertiary)
-                    .monospacedDigit()
+                countLabel(count)
             }
             Spacer()
         }
         .padding(.horizontal)
+    }
+
+    @ViewBuilder
+    private func countLabel(_ count: Int) -> some View {
+        let label = Text("\(count)")
+            .font(.subheadline)
+            .foregroundStyle(.tertiary)
+            .monospacedDigit()
+
+        if let showEverything {
+            label
+                // **Padded out and straight back in.** Two digits at subheadline
+                // is a target around 16pt wide — half of what a finger needs —
+                // and the negative padding hands the layout back the size it
+                // had, so the number doesn't move and the baseline the HStack
+                // aligns on stays where the title expects it. The 12pt of slop
+                // to the left overlaps the title's frame by 4; the title takes
+                // no taps, so nothing is stolen.
+                .padding(.vertical, 10)
+                .padding(.horizontal, 12)
+                .contentShape(.rect)
+                .onTapGesture(perform: showEverything)
+                .padding(.vertical, -10)
+                .padding(.horizontal, -12)
+                // A tap gesture carries no trait of its own — the same gap
+                // `CurrentlyReadingCard` notes about its card — so without these
+                // VoiceOver meets a number it can read and can't fire. Named
+                // rather than left as "12", because out of context that's not a
+                // destination.
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("See all \(count) in \(title)")
+                .accessibilityAction(.default, showEverything)
+        } else {
+            label
+        }
     }
 }
 

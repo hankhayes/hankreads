@@ -35,6 +35,14 @@ struct Book: Codable, Sendable, Identifiable, Hashable {
     /// alongside its shelf — see `isOnToReadList`.
     var wantToRead: Bool
 
+    /// Whether you own a copy (added 2026-09-07).
+    ///
+    /// **Independent of everything else about the book.** You can own one you
+    /// haven't read, want to read one you don't own, and finish a library copy
+    /// you never owned at all — so this is a plain flag rather than another
+    /// input to `shelf(for:)`, which stays derived from sessions alone.
+    var owned: Bool
+
     init(
         id: UUID = UUID(),
         title: String,
@@ -48,7 +56,8 @@ struct Book: Codable, Sendable, Identifiable, Hashable {
         workKey: String? = nil,
         editionKey: String? = nil,
         dateAdded: Date = Date(),
-        wantToRead: Bool = true
+        wantToRead: Bool = true,
+        owned: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -63,10 +72,49 @@ struct Book: Codable, Sendable, Identifiable, Hashable {
         self.editionKey = editionKey
         self.dateAdded = dateAdded
         self.wantToRead = wantToRead
+        self.owned = owned
     }
 
+    /// Spelled out for **one word**: `owned`, which arrived on 2026-09-07 and
+    /// is absent from every library file written before it.
+    ///
+    /// Swift's synthesized decoding **ignores a property's default value** — a
+    /// missing key is an error, not a fallback. Verified, not assumed, and the
+    /// consequence would have been the whole library: one new non-optional
+    /// field and every existing backup, plus the cache on the phone, stops
+    /// decoding in a single step.
+    ///
+    /// **Encoding stays synthesized**, which is what keeps the halves in step —
+    /// these keys *are* the property names, exactly as `encode(to:)` writes
+    /// them. A property added later and forgotten here won't compile ("used
+    /// before initialized"), which is the failure mode worth having: a
+    /// hand-written `CodingKeys` would silently stop encoding it instead.
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        authors = try c.decode([String].self, forKey: .authors)
+        publishedDate = try c.decodeIfPresent(String.self, forKey: .publishedDate)
+        publisher = try c.decodeIfPresent(String.self, forKey: .publisher)
+        blurb = try c.decodeIfPresent(String.self, forKey: .blurb)
+        isbn = try c.decodeIfPresent(String.self, forKey: .isbn)
+        pageCount = try c.decodeIfPresent(Int.self, forKey: .pageCount)
+        coverID = try c.decodeIfPresent(Int.self, forKey: .coverID)
+        workKey = try c.decodeIfPresent(String.self, forKey: .workKey)
+        editionKey = try c.decodeIfPresent(String.self, forKey: .editionKey)
+        dateAdded = try c.decode(Date.self, forKey: .dateAdded)
+        wantToRead = try c.decode(Bool.self, forKey: .wantToRead)
+        // The one lenient line, and the reason this initialiser exists.
+        owned = try c.decodeIfPresent(Bool.self, forKey: .owned) ?? false
+    }
+
+    /// Shown wherever a book has no author at all. **One definition**, because
+    /// three views print it and `AuthorLink` has to recognise it as the one
+    /// thing on the author line that isn't a link.
+    static let unknownAuthor = "Unknown author"
+
     var authorLine: String {
-        authors.isEmpty ? "Unknown author" : authors.joined(separator: ", ")
+        authors.isEmpty ? Book.unknownAuthor : authors.joined(separator: ", ")
     }
 
     /// Surname first — "Steinbeck, John".
@@ -78,7 +126,7 @@ struct Book: Codable, Sendable, Identifiable, Hashable {
     /// convention, because "Steinbeck, John, Ricketts, Edward" reads as four
     /// people.
     var authorLineSurnameFirst: String {
-        guard !authors.isEmpty else { return "Unknown author" }
+        guard !authors.isEmpty else { return Book.unknownAuthor }
         return authors.map(Book.surnameFirst).joined(separator: "; ")
     }
 

@@ -1,13 +1,25 @@
 import Foundation
 
-/// Which section of the Home tab a book belongs to. Not stored — always
-/// *derived* from the book's `wantToRead` flag plus its sessions, so the shelf
-/// can never drift out of sync with the session history.
+/// A section of the Home tab, and a chip in Library.
+///
+/// **Four of these are derived, two are not.** `currentlyReading`, `finished`
+/// and `didNotFinish` come from session history alone, so they can't drift out
+/// of sync with it, and `wantToRead` is history plus a flag. `owned` and
+/// `unowned` (added 2026-09-07) read a flag and nothing else — see `Book.owned`.
+///
+/// What they all have in common is the only thing this type promises: **a name
+/// and a set of books**. Nothing here says a book belongs to exactly one, and
+/// three of them overlap by design — see `books(on:)`.
 enum Shelf: String, Codable, Sendable, CaseIterable, Hashable {
     case currentlyReading
     case wantToRead
     case finished
     case didNotFinish
+    /// Appended rather than slotted next to their siblings: `allCases` order is
+    /// where `HomeLayout` puts shelves it has never seen, and the end of the
+    /// list is where a new one does the least harm to a layout you arranged.
+    case owned
+    case unowned
 
     var title: String {
         switch self {
@@ -15,8 +27,31 @@ enum Shelf: String, Codable, Sendable, CaseIterable, Hashable {
         case .wantToRead:       "Want to Read"
         case .finished:         "Finished"
         case .didNotFinish:     "Did Not Finish"
+        case .owned:            "Owned"
+        case .unowned:          "Unowned"
         }
     }
+
+    /// The chips Library offers, in the order they're drawn.
+    ///
+    /// **Finished leads**, because it's the one you filter by most and the only
+    /// one the year chip attaches to. **Currently Reading isn't here at all**
+    /// (removed 2026-09-04): it's the hero card at the top of Home, so the books
+    /// in it are never more than a tap away, and a chip that usually matched one
+    /// book was spending a quarter of a row that already overflowed.
+    ///
+    /// Deliberately not `allCases` — that order belongs to `HomeLayout`, and
+    /// tying the two together means tuning one silently rearranges the other.
+    ///
+    /// **Owned and Unowned are here because Home's rows need somewhere to
+    /// land** (2026-09-07). A row past `homeLimit` ends in *See N more*, which
+    /// opens Library with that shelf's chip lit — and a chip that doesn't exist
+    /// can't light, which would leave Library quietly filtered with no visible
+    /// control saying so. That's the same failure the year chip is careful to
+    /// avoid, and it's why the row is five chips long now rather than three.
+    static let libraryChips: [Shelf] = [
+        .finished, .wantToRead, .didNotFinish, .owned, .unowned,
+    ]
 
     /// How many books a Home row draws before it defers to Library. Past this
     /// the row ends in a "See N more" button that opens the Library tab with
@@ -79,46 +114,88 @@ extension LibrarySnapshot {
         return book.wantToRead || !hasHistory(book.id)
     }
 
-    /// Books to show under a section heading. Newest addition first.
+    /// Books to show under a section heading, in the order the shelf sorts them.
     ///
-    /// **Want to Read is a list, not a shelf** — it collects everything queued,
-    /// including finished and abandoned books put back on it, which therefore
-    /// appear here *and* under their own shelf. Every other section is exactly
-    /// the books that shelf describes.
+    /// **Three of these are lists, not shelves.** Want to Read collects
+    /// everything queued, including finished and abandoned books put back on
+    /// it; Owned and Unowned partition the whole library by a flag that has
+    /// nothing to do with reading. All three therefore overlap the derived
+    /// shelves — a book appears under Finished *and* under Owned, because it is
+    /// both — and only the derived four are mutually exclusive.
+    ///
+    /// Owned and Unowned do partition each other exactly, which is the one
+    /// place in here where two sections can't both hold the same book.
     func books(on shelf: Shelf) -> [Book] {
-        let matching = shelf == .wantToRead
-            ? books.filter { isOnToReadList($0) }
-            : books.filter { self.shelf(for: $0) == shelf }
-        return matching.sorted { $0.dateAdded > $1.dateAdded }
+        let matching = switch shelf {
+        case .wantToRead: books.filter { isOnToReadList($0) }
+        case .owned:      books.filter(\.owned)
+        case .unowned:    books.filter { !$0.owned }
+        default:          books.filter { self.shelf(for: $0) == shelf }
+        }
+        return ordered(matching, on: shelf)
     }
 
-    /// Library's list: the chip, then the search field, then A–Z.
+    /// **Finished sorts by when you finished, everything else by when it was
+    /// added** (changed 2026-09-06). Newest first either way.
     ///
-    /// **A nil `shelf` means no filter, not no books.** That's what "no chip
-    /// lit" has to mean — otherwise the screen opens empty and every book is
-    /// hidden behind a tap.
+    /// Date added is the wrong key for that one shelf and only that one. Adding
+    /// a book and finishing it are the same afternoon for something you bought
+    /// to read now, but they're years apart for a book that sat on the list, and
+    /// decades apart for one added through *"I've already read this"* — which
+    /// stamps today. Sorted by date added, the shelf that answers "what have I
+    /// read lately" put a 1997 read at the top because you shelved it on Tuesday.
     ///
-    /// The chip goes through `books(on:)`, so it means exactly what the
-    /// identically-named section means on Home. That carries one deliberate
-    /// quirk: **Want to Read is a list, not a shelf**, so a finished book you've
-    /// put back on it answers to *both* those chips — and its row still badges
-    /// "Finished", because that's what it is.
-    func books(shelf: Shelf?, matching query: String) -> [Book] {
-        var matching = shelf.map { books(on: $0) } ?? books
-
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            matching = matching.filter {
-                $0.title.localizedCaseInsensitiveContains(trimmed)
-                    || $0.authorLine.localizedCaseInsensitiveContains(trimmed)
-            }
-        }
-
-        // `books(on:)` sorts by date added; Library wants A–Z.
-        return matching.sorted {
-            $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+    /// Every other shelf keeps `dateAdded`, because it's the only date they
+    /// have: Want to Read has no finish date by definition, and Currently
+    /// Reading has one only once it stops being current.
+    ///
+    /// One function so **Home's row and Library's chip can't drift** — they show
+    /// the same shelf and have to agree on its order.
+    func ordered(_ books: [Book], on shelf: Shelf?, finishedIn year: Int? = nil) -> [Book] {
+        books.sorted {
+            let a = orderingDate($0, on: shelf, in: year)
+            let b = orderingDate($1, on: shelf, in: year)
+            // Title breaks a tie: two books added in the same second (a restore,
+            // an import) would otherwise come back in whatever order the file
+            // happened to hold.
+            return a == b
+                ? $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+                : a > b
         }
     }
+
+    /// The date one book sorts by on a given shelf.
+    ///
+    /// Falls back to `dateAdded` when there's no finish date to use, which
+    /// `shelf(for:)` says can't happen on Finished — a book only lands there on
+    /// the strength of a finished session, and `isFinished` requires the date.
+    /// The fallback is here so a book restored from a half-written backup sorts
+    /// somewhere sensible instead of pinning itself to the top of the list.
+    private func orderingDate(_ book: Book, on shelf: Shelf?, in year: Int?) -> Date {
+        guard shelf == .finished, let finished = lastFinished(book.id, in: year) else {
+            return book.dateAdded
+        }
+        return finished
+    }
+
+    /// When this book was last finished — **within one year, when the year chip
+    /// is narrowing to it**.
+    ///
+    /// The year argument is the whole reason this takes one. A book read in 2022
+    /// and again in 2026 belongs to both years (see `finishedYears(of:)`), and
+    /// under the 2022 chip it has to sort by its *2022* reading. Using the later
+    /// date would push it to the top of a list of 2022 on the strength of a date
+    /// that isn't in 2022 and isn't on screen.
+    func lastFinished(_ bookID: UUID, in year: Int? = nil) -> Date? {
+        sessions.lazy
+            .filter { $0.bookID == bookID && $0.isFinished }
+            .compactMap(\.finishDate)
+            .filter { year == nil || LibrarySnapshot.year(of: $0) == year }
+            .max()
+    }
+
+    // Library's own query moved to `LibraryFilter.swift` when the year chip
+    // arrived and the three filters became one value: `books(matching:)`.
 
     /// Books with an active session — the Currently Reading card(s) at the top
     /// of Home. Most recently started first.
