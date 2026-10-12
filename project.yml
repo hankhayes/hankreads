@@ -5,6 +5,7 @@ options:
     # iOS 26 so Liquid Glass (.buttonStyle(.glass)) can be used directly rather
     # than behind availability shims. The phone this runs on must be on 26.
     iOS: "26.0"
+    watchOS: "26.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -29,7 +30,25 @@ targets:
         CODE_SIGN_STYLE: Automatic
         # Set DEVELOPMENT_TEAM (here or in Xcode) to build for a real device.
         # Simulator builds need no team.
+    dependencies:
+      # Embeds the watch app in the iPhone app's Watch/ folder, which is how a
+      # single-target watch app is delivered — see `HankReadsWatch`.
+      - target: HankReadsWatch
+  HankReadsWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - HankReadsWatch
+      # For `WatchList` and the snapshot it's derived from. The watch only ever
+      # decodes a list, but the type lives beside the query that builds it.
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hank.HankReads.watchkitapp
+        PRODUCT_NAME: HankReadsWatch
+        INFOPLIST_FILE: HankReadsWatch/Info.plist
+        CODE_SIGN_STYLE: Automatic
 
-# `Shared/` is still its own directory even though only one target compiles it
-# now: it is the stored data model, and the app's services and views are not.
-# The `hankreadsd` target that used to share it was removed on 2026-08-31.
+# `Shared/` is the stored data model, compiled by both targets. The watch app
+# (added 2026-09-13) needs only `WatchList` from it; the `hankreadsd` target that
+# used to share it was removed on 2026-08-31.

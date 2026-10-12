@@ -40,10 +40,28 @@ struct LibraryView: View {
     /// re-pick each visit.
     @AppStorage(LibraryRowStyle.storageKey) private var rowStyle: LibraryRowStyle = .standard
 
+    /// Default order, or A–Z by author. Persisted for the same reason the row
+    /// style is, and **stored rather than kept in `LibraryFilter`** — see
+    /// `LibrarySort`, which explains why a jump in from Home mustn't reset it.
+    @AppStorage(LibrarySort.storageKey) private var sort: LibrarySort = .standard
+
     /// Focus for the search field. **`.searchable`'s `isPresented` can't do
     /// this job alone**: a field with text in it is usually already presented,
     /// so asking for that again is a no-op — see `LibrarySearch.focusRequest`.
     @FocusState private var fieldFocused: Bool
+
+    /// Selection mode, driven by the **Edit** button (added 2026-09-07).
+    ///
+    /// `EditMode` rather than a `Bool` of our own because it's what `List`
+    /// reads: putting the environment value into edit mode is what makes the
+    /// rows grow their checkboxes and start reporting selection instead of
+    /// following their links. Nothing draws a circle by hand.
+    @State private var editMode: EditMode = .inactive
+
+    /// The books ticked so far. **Ids, not books** — a `Book` copied out of the
+    /// store goes stale the moment anything edits it, and the actions this is
+    /// being built for will look each one up again anyway.
+    @State private var selection: Set<UUID> = []
 
     /// The only sheet this screen presents, so `isPresented` is safe here —
     /// the rule that bites is *sibling* presenters, which is why Home, with two,
@@ -51,12 +69,34 @@ struct LibraryView: View {
     @State private var showingSettings = false
 
     private var books: [Book] {
-        store.snapshot.books(matching: filter)
+        store.snapshot.books(matching: filter, sortedBy: sort)
+    }
+
+    private var isEditing: Bool { editMode.isEditing }
+
+    /// In or out of selection mode.
+    ///
+    /// **Leaving empties the selection**, deliberately: ticks that survive a
+    /// trip out of the mode are ticks you've forgotten about by the time you
+    /// come back, and every action this is heading towards is one you'd rather
+    /// re-confirm than inherit.
+    private func toggleEditing() {
+        if isEditing {
+            editMode = .inactive
+            selection = []
+        } else {
+            editMode = .active
+        }
     }
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
+            // **Nil unless you're editing**, which is the whole fix for a
+            // regression this caused: a `List` handed a selection binding takes
+            // the row taps for itself, so tapping a book highlighted it instead
+            // of opening it. The initialiser takes an *optional* binding for
+            // exactly this, and nil means the list behaves as it always did.
+            List(selection: isEditing ? $selection : nil) {
                 if store.snapshot.books.isEmpty {
                     ContentUnavailableView(
                         "Nothing here yet",
@@ -72,6 +112,29 @@ struct LibraryView: View {
                     filterBar
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
+                        // Not a book, so not selectable — and marking it says
+                        // so to the list rather than leaving it to guess,
+                        // which is also what keeps its chips tappable while
+                        // the rows around it are being ticked.
+                        .selectionDisabled()
+
+                    // **Always a row, never inserted.** Adding a row and
+                    // entering edit mode are two different mechanisms — a data
+                    // -source batch update and the list's editing transition —
+                    // and the list runs them one after the other, so the band
+                    // slid in smoothly and the checkboxes snapped in behind it.
+                    // A row that's always there only changes *height*, which is
+                    // part of the same pass as the checkboxes, so the two move
+                    // together. Zero height is genuinely zero here because this
+                    // list already lifts `defaultMinListRowHeight` to 0.
+                    selectionBar
+                        .frame(height: isEditing ? nil : 0)
+                        .opacity(isEditing ? 1 : 0)
+                        .clipped()
+                        .accessibilityHidden(!isEditing)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .selectionDisabled()
 
                     if books.isEmpty {
                         emptyResult
@@ -90,6 +153,7 @@ struct LibraryView: View {
                         }
 
                         countFooter
+                            .selectionDisabled()
                     }
                 }
             }
@@ -100,6 +164,19 @@ struct LibraryView: View {
             // the whole list: a book row is as tall as its 44pt-wide cover, and
             // the empty states carry explicit `minHeight`s.
             .environment(\.defaultMinListRowHeight, 0)
+            // What turns the rows into checkboxes. Held here rather than taken
+            // from an `EditButton` so that leaving the mode can also empty the
+            // selection — see `endEditing`.
+            .environment(\.editMode, $editMode)
+            // **Selection is pruned to what's on screen.** Narrow the chips
+            // after ticking a few books and the ones that scroll away would
+            // otherwise stay selected invisibly, which is a bulk action about
+            // to touch books you can't see. Dropping them is the safe half of
+            // that trade: you can always tick them again.
+            .onChange(of: filter) { _, _ in
+                guard isEditing else { return }
+                selection.formIntersection(Set(books.map(\.id)))
+            }
             .navigationTitle("Library")
             // Matches Home: standard large title that collapses on scroll. See
             // HomeView for why it comes from `.navigationTitle` rather than a
@@ -171,6 +248,17 @@ struct LibraryView: View {
             // on an empty library: the backup folder is worth setting up before
             // there's anything to back up.
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    // Absent on an empty library, like Home's Edit button:
+                    // there's nothing to select, and a control that can't do
+                    // anything is worse than no control.
+                    if !store.snapshot.books.isEmpty {
+                        Button(isEditing ? "Done" : "Edit") {
+                            withAnimation { toggleEditing() }
+                        }
+                    }
+                }
+
                 // Left of the gear, not right of it: **the gear keeps the
                 // corner** it has on Home, so the one control both tabs share
                 // stays in the same place. Trailing items are laid out in
@@ -213,6 +301,104 @@ struct LibraryView: View {
             .sheet(isPresented: $showingSettings) { SettingsView() }
             // No `.refreshable`, same as Home — see HomeView for why.
             .navigationDestination(for: UUID.self) { BookDetailsView(bookID: $0) }
+        }
+    }
+
+    /// The band that appears under the chips in selection mode.
+    ///
+    /// **Its own row rather than a `.safeAreaInset`**, for the same reason the
+    /// chips are a row: an inset bar changes the top safe area as the large
+    /// title collapses, which resizes it mid-scroll and leaves the list unable
+    /// to settle. See *Two APIs that look right and aren't*.
+    ///
+    /// **And it's a row that never comes and goes** — see where it's used. It's
+    /// collapsed to nothing outside edit mode instead, so entering the mode is
+    /// one animation rather than two in a queue.
+    ///
+    /// It scrolls away with the chips, which is the trade — but selection is a
+    /// mode you enter deliberately and the button is one flick away.
+    private var selectionBar: some View {
+        // **Not one big button any more.** It was, while the circle was the
+        // only thing in here; a `Menu` inside a `Button`'s label never receives
+        // its own taps — the same trap as a `Button` inside a `NavigationLink`,
+        // which this project has hit before.
+        HStack(spacing: 12) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { toggleSelectAll() }
+            } label: {
+                Image(systemName: allSelected ? "checkmark.circle.fill" : "circle")
+                    // `.subheadline` is 15pt at default sizing; this is that
+                    // plus two, arrived at a point at a time — the circle read
+                    // small on its own. Spelled as a fixed size because there's
+                    // no relative way to ask for one point.
+                    .font(.system(size: 17))
+                    .foregroundStyle(allSelected ? Color.accentColor : Color.secondary)
+                    // Padded out so the target is a thumb rather than a glyph,
+                    // which matters more now that the band isn't the button.
+                    // The trailing 5 is also the gap before *Mark as* — the
+                    // stack's own spacing sits on top of it — which is why
+                    // tightening that gap happens here, a point at a time.
+                    .padding(.vertical, 4)
+                    .padding(.trailing, 5)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            // Nothing readable left in the label, so VoiceOver gets this.
+            .accessibilityLabel(allSelected ? "Deselect all" : "Select all")
+
+            // **Owned is the whole menu for now**, and it's a menu rather than
+            // two buttons because that's where the rest of the bulk actions go.
+            // The icons match the toggle on BookDetails, so the same fact looks
+            // the same in both places.
+            //
+            // Beside the circle rather than across the band: the two are one
+            // thought — tick some books, do something to them — and the count
+            // is a readout, not a control, so it's what gets pushed away.
+            Menu("Mark as") {
+                Button {
+                    store.setOwned(selection, true)
+                } label: {
+                    Label("Owned", systemImage: "books.vertical.fill")
+                }
+                Button {
+                    store.setOwned(selection, false)
+                } label: {
+                    Label("Unowned", systemImage: "circle")
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            // A bulk action with nothing ticked is a no-op that looks like a
+            // bug; the app's rule is never to offer a control that does nothing.
+            .disabled(selection.isEmpty)
+
+            Spacer(minLength: 8)
+
+            // What you've got so far, so the count doesn't depend on counting
+            // ticks down the screen.
+            Text("\(selection.count) selected")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(Color(.secondarySystemBackground))
+    }
+
+    /// Whether every book **currently listed** is ticked. The filter is part of
+    /// the question: "all" means what you can see, which is the same rule the
+    /// pruning in `body` follows.
+    private var allSelected: Bool {
+        !books.isEmpty && Set(books.map(\.id)).isSubset(of: selection)
+    }
+
+    private func toggleSelectAll() {
+        let listed = Set(books.map(\.id))
+        if listed.isSubset(of: selection) {
+            selection.subtract(listed)
+        } else {
+            selection.formUnion(listed)
         }
     }
 
@@ -266,20 +452,137 @@ struct LibraryView: View {
     private var filterBar: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
+                sortChip
+
+                statusChip
+
+                // Immediately after the status chip, whose Finished it belongs
+                // to — a sub-filter of one choice inside that menu, appearing
+                // and disappearing with it.
+                yearChip
+
                 ForEach(Shelf.libraryChips, id: \.self) { shelf in
                     Toggle(shelf.title, isOn: binding(for: shelf))
                         .toggleStyle(.chip)
-
-                    // Immediately after Finished, which is first — it's a
-                    // sub-filter of that chip, not a fifth one, and it appears
-                    // and disappears with it.
-                    if shelf == .finished { yearChip }
                 }
             }
             .padding(.horizontal)
             .padding(.vertical, 6)
         }
         .scrollIndicators(.hidden)
+    }
+
+    /// How the list is ordered — **first in the row**, before anything that
+    /// says which books are in it (added 2026-09-08). Sorting applies to
+    /// whatever the chips leave, so it reads left to right in the order it
+    /// happens.
+    ///
+    /// **The glyph carries the word.** "Default" alone doesn't say default
+    /// *what*, and "Sort: Default" is two words too long for a row that
+    /// already scrolls; `arrow.up.arrow.down` names the control, so the text is
+    /// free to be the current choice. Unlit while that choice is the default,
+    /// like every other chip nobody has touched.
+    ///
+    /// **A–Z only, no Z–A.** Reversing is the kind of option that doubles a
+    /// menu to answer a question nobody asks of their own library.
+    private var sortChip: some View {
+        let isOn = sort != .standard
+        return Menu {
+            Picker("Sort", selection: sortBinding) {
+                ForEach(LibrarySort.allCases, id: \.self) { option in
+                    Text(option.label).tag(option)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.up.arrow.down")
+                Text(sort == .standard ? "Sort" : sort.label)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+            }
+            .chipStyled(isOn: isOn)
+        }
+        // See `yearChip`: a menu tints its own label, which would repaint the
+        // chip's text accent-blue.
+        .tint(isOn ? Color(.systemBackground) : .primary)
+        .menuOrder(.fixed)
+        .accessibilityLabel("Sort by")
+        .accessibilityValue(sort.label)
+    }
+
+    /// **Animated, like the chips**, because this reorders rows that are
+    /// already on screen — the one filter control whose effect is entirely
+    /// motion, and the one where cutting to the new order would look like a
+    /// different list rather than the same one rearranged.
+    private var sortBinding: Binding<LibrarySort> {
+        Binding(
+            get: { sort },
+            set: { new in
+                withAnimation(.snappy(duration: 0.25)) { sort = new }
+            }
+        )
+    }
+
+    /// Finished, Want to read or Did not finish — **one chip with a menu, not
+    /// three toggles** (changed 2026-09-08).
+    ///
+    /// The three are mutually exclusive by construction (`shelf(for:)` returns
+    /// one answer), and three chips implied otherwise while eating the whole
+    /// row. Reads "Any status" until you narrow it, which is the honest name
+    /// for no filter — the old row said that by having nothing lit, which is
+    /// only legible if you know the chips are one-at-a-time.
+    ///
+    /// **Unlit while it says "Any status"**, like a chip nobody has tapped, and
+    /// solid once it's narrowing — the same signal the flag chips beside it
+    /// give, so the row still reads at a glance as "what's on".
+    ///
+    /// A `Picker`, not a stack of buttons: that's what draws the checkmark
+    /// against the current choice for free. Sentence-cased through
+    /// `filterTitle` — see there for why a menu doesn't take Home's Title Case.
+    private var statusChip: some View {
+        let status = selectedStatus
+        return Menu {
+            Picker("Status", selection: statusBinding) {
+                Text("Any status").tag(Shelf?.none)
+                ForEach(Shelf.statusFilters, id: \.self) { shelf in
+                    Text(shelf.filterTitle).tag(Shelf?.some(shelf))
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(status?.filterTitle ?? "Any status")
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+            }
+            .chipStyled(isOn: status != nil)
+        }
+        // See `yearChip`: a menu tints its own label, which would repaint the
+        // chip's text accent-blue.
+        .tint(status != nil ? Color(.systemBackground) : .primary)
+        .menuOrder(.fixed)
+    }
+
+    /// The lit shelf, but **only when it's one of the three this menu offers**.
+    ///
+    /// `filter.shelf` is one field holding either a status or a flag, so with
+    /// Owned lit the menu is showing no status — and saying "Any status" is
+    /// exactly right: nothing is narrowing by status. Handing `Owned` to the
+    /// picker instead would give it a selection it has no row for, which draws
+    /// as a blank label.
+    private var selectedStatus: Shelf? {
+        filter.shelf.flatMap { Shelf.statusFilters.contains($0) ? $0 : nil }
+    }
+
+    /// Picking a status clears whichever flag chip was lit, and vice versa —
+    /// one filter at a time, unchanged from when all five were chips. It goes
+    /// through `select(_:)` so the year can't survive leaving Finished.
+    private var statusBinding: Binding<Shelf?> {
+        Binding(
+            get: { selectedStatus },
+            set: { shelf in
+                withAnimation(.snappy(duration: 0.2)) { filter.select(shelf) }
+            }
+        )
     }
 
     /// The one chip that opens a menu instead of toggling — hence the chevron,
@@ -446,6 +749,28 @@ extension View {
 /// tall and saves nothing. Hiding the cover also means no image is requested
 /// for a row you're scrolling past, which is the quiet half of what makes the
 /// mode feel lighter.
+/// Whether you own the book, beside its shelf chip in a Library row.
+///
+/// **Deliberately not a control.** The toggle lives on Book Details; a second
+/// place to change it would mean a tap target inside a row whose whole surface
+/// is already a link to that screen — and in edit mode, one that competes with
+/// selecting the row. It borrows the toggle's two symbols so the row and the
+/// details screen say the same thing the same way.
+private struct OwnedIndicator: View {
+    let owned: Bool
+
+    var body: some View {
+        Image(systemName: owned ? "books.vertical.fill" : "circle")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(owned ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+            // Takes the chip's height rather than guessing at one: a flexible
+            // child is proposed the stack's height, and the chip is what sets
+            // it. So this can never be what makes a row taller.
+            .frame(maxHeight: .infinity)
+            .accessibilityLabel(owned ? "Owned" : "Not owned")
+    }
+}
+
 private struct LibraryRow: View {
     let book: Book
     let shelf: Shelf
@@ -471,7 +796,10 @@ private struct LibraryRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                ShelfBadge(shelf: shelf)
+                HStack(spacing: 6) {
+                    ShelfBadge(shelf: shelf)
+                    OwnedIndicator(owned: book.owned)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -496,7 +824,13 @@ private struct LibraryRow: View {
             // somewhere to truncate rather than shoving the badge off-screen.
             Spacer(minLength: 8)
 
-            ShelfBadge(shelf: shelf)
+            // Leading here, trailing in the standard row: both put it on the
+            // *inside* of the chip, so the chip keeps the edge it aligns to —
+            // the text column's left in one, the row's right in the other.
+            HStack(spacing: 6) {
+                OwnedIndicator(owned: book.owned)
+                ShelfBadge(shelf: shelf)
+            }
         }
         .padding(.vertical, 2)
     }

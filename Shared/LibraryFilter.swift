@@ -73,6 +73,35 @@ struct LibraryFilter: Equatable, Sendable {
     }
 }
 
+/// How Library orders what the filter left — the **Sort** chip (added
+/// 2026-09-08).
+///
+/// **Separate from `LibraryFilter`, not a fourth field on it.** The filter is
+/// *which books*, and it gets replaced wholesale from outside: Home's *See N
+/// more* builds a fresh one, and a sort order that vanished because you jumped
+/// in from Home would be a preference that quietly resets. This is stored
+/// instead — `@AppStorage`, like `LibraryRowStyle` — because it's a way of
+/// reading a list, not part of the question being asked of it.
+enum LibrarySort: String, CaseIterable, Sendable {
+    /// Whatever the shelf sorts by — see `ordered(_:on:finishedIn:)`. Newest
+    /// first everywhere, by finish date on Finished and date added elsewhere.
+    case standard
+    case author
+
+    /// **Sentence case, like the status menu's entries** (`Shelf.filterTitle`),
+    /// since these are choices in a dropdown too.
+    var label: String {
+        switch self {
+        case .standard: "Default"
+        // An en dash, and A–Z spelled out: the direction is the whole content
+        // of the choice, and there is deliberately no Z–A.
+        case .author:   "Author A–Z"
+        }
+    }
+
+    static let storageKey = "librarySort"
+}
+
 extension LibrarySnapshot {
     /// Library's list: the chips, then the search field, then newest first.
     ///
@@ -85,7 +114,11 @@ extension LibrarySnapshot {
     /// quirk: **Want to Read is a list, not a shelf**, so a finished book you've
     /// put back on it answers to *both* those chips — and its row still badges
     /// "Finished", because that's what it is.
-    func books(matching filter: LibraryFilter) -> [Book] {
+    ///
+    /// **`sortedBy` defaults to `.standard`**, so the callers that don't care —
+    /// every one but Library — read exactly as they did before the sort chip
+    /// existed.
+    func books(matching filter: LibraryFilter, sortedBy sort: LibrarySort = .standard) -> [Book] {
         var matching = filter.shelf.map { books(on: $0) } ?? books
 
         if let year = filter.year {
@@ -110,7 +143,33 @@ extension LibrarySnapshot {
         // `books(on:)` because a nil shelf never goes through it, so this is the
         // only path every chip state shares — and the year is passed through so
         // a re-read book sorts by the reading you're actually looking at.
-        return ordered(matching, on: filter.shelf, finishedIn: filter.year)
+        switch sort {
+        case .standard: return ordered(matching, on: filter.shelf, finishedIn: filter.year)
+        case .author:   return byAuthor(matching)
+        }
+    }
+
+    /// A–Z by author, **surname first** — Steinbeck under S, not under J.
+    ///
+    /// Sorted through `authorLineSurnameFirst`, which is Home's own display
+    /// form and already knows that *Le Guin* and *van Gogh* keep their
+    /// particles. Sorting the raw line would file the library by first name,
+    /// which is not what anyone means by alphabetical by author — but note the
+    /// Library row still *prints* the given name first, so the eye sees "John"
+    /// at the head of a row filed under S.
+    ///
+    /// **Title breaks the tie**, so one author's books come out in a stable,
+    /// readable order rather than by whenever each was added. Books with no
+    /// author sort under `Book.unknownAuthor` and land together, which is the
+    /// honest place for them.
+    private func byAuthor(_ books: [Book]) -> [Book] {
+        books.sorted {
+            let order = $0.authorLineSurnameFirst
+                .localizedCaseInsensitiveCompare($1.authorLineSurnameFirst)
+            return order == .orderedSame
+                ? $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+                : order == .orderedAscending
+        }
     }
 
     /// The years offered by the year chip: every year you **finished** a book,

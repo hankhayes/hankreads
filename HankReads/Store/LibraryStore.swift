@@ -66,6 +66,16 @@ final class LibraryStore {
         cache.save(state)
     }
 
+    /// The same, for a batch — **one save for the whole thing**, not one per
+    /// book. The rule above is that a change reaches disk before the next thing
+    /// happens, and a bulk edit is *one* change; writing the file once per book
+    /// would keep the rule's letter and lose its point.
+    private func mutate(_ mutations: [Mutation]) {
+        guard !mutations.isEmpty else { return }
+        for mutation in mutations { state.snapshot.apply(mutation) }
+        cache.save(state)
+    }
+
     // MARK: - Books
 
     func add(_ book: Book) {
@@ -101,6 +111,30 @@ final class LibraryStore {
         var updated = book
         updated.owned = value
         mutate(.upsertBook(updated))
+    }
+
+    /// The same for a whole selection — Library's bulk **Mark as**.
+    ///
+    /// **This one does announce**, unlike its single-book sibling. Nothing in a
+    /// Library row shows whether you own the book, so marking fifteen of them
+    /// changes nothing you can see; the HUD is the only evidence it happened.
+    ///
+    /// Ids that name no book are skipped rather than failing the batch — the
+    /// selection is pruned when the filter moves, but a book deleted from
+    /// another screen while the sheet is up would otherwise take the action
+    /// down with it.
+    func setOwned(_ bookIDs: some Collection<UUID>, _ value: Bool) {
+        let updated = bookIDs.compactMap { snapshot.book(id: $0) }.map { book -> Book in
+            var updated = book
+            updated.owned = value
+            return updated
+        }
+        guard !updated.isEmpty else { return }
+        mutate(updated.map(Mutation.upsertBook))
+        announce(
+            "\(updated.count) \(value ? "Owned" : "Unowned")",
+            value ? "books.vertical.fill" : "circle"
+        )
     }
 
     func setWantToRead(_ book: Book, _ value: Bool) {

@@ -16,6 +16,10 @@ struct HankReadsApp: App {
     /// resolved bookmark for the whole app.
     @State private var backup = LibraryBackup()
 
+    /// Keeps the watch app's list current. Held for the app's lifetime because
+    /// it's the WatchConnectivity session's delegate.
+    @State private var watch = WatchSync()
+
     @AppStorage(Appearance.storageKey) private var appearance: Appearance = .auto
 
     @Environment(\.scenePhase) private var scenePhase
@@ -51,6 +55,13 @@ struct HankReadsApp: App {
                 // and the setting should simply already be true by first paint.
                 .task { Appearance.apply(appearance, animated: false) }
                 .onChange(of: appearance) { _, new in Appearance.apply(new) }
+                // Off the snapshot rather than from inside `LibraryStore`, so the
+                // store stays free of WatchConnectivity (and headless-testable).
+                // Only fires when the *list* changes — reading a session doesn't
+                // touch it — and `initial` sends it on launch.
+                .onChange(of: store.snapshot.watchList, initial: true) { _, list in
+                    watch.publish(list)
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

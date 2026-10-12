@@ -32,26 +32,54 @@ enum Shelf: String, Codable, Sendable, CaseIterable, Hashable {
         }
     }
 
-    /// The chips Library offers, in the order they're drawn.
+    /// The same name, sentence-cased, for Library's status picker.
+    ///
+    /// **A menu isn't a heading.** `title` is a section title on Home and a
+    /// label on a chip, where Title Case is right; inside a dropdown these read
+    /// as choices in a sentence — "Any status", "Want to read" — and the two
+    /// casings can't be the same string. Only the two-word shelves differ, so
+    /// everything else falls through to `title` and can't drift from it.
+    var filterTitle: String {
+        switch self {
+        case .wantToRead:   "Want to read"
+        case .didNotFinish: "Did not finish"
+        default:            title
+        }
+    }
+
+    /// The three shelves behind Library's **status** chip — one dropdown, not
+    /// three toggles (changed 2026-09-08).
+    ///
+    /// They were three chips, and a chip each said something untrue about them:
+    /// that you might light two at once. A book is on exactly one of these —
+    /// `shelf(for:)` returns one answer — so the row spent three quarters of
+    /// its width offering combinations that don't exist. One chip reading
+    /// "Any status" until you narrow it says the same thing in a quarter of the
+    /// space, and leaves room for the flag chips beside it.
     ///
     /// **Finished leads**, because it's the one you filter by most and the only
     /// one the year chip attaches to. **Currently Reading isn't here at all**
     /// (removed 2026-09-04): it's the hero card at the top of Home, so the books
-    /// in it are never more than a tap away, and a chip that usually matched one
-    /// book was spending a quarter of a row that already overflowed.
+    /// in it are never more than a tap away.
+    static let statusFilters: [Shelf] = [.finished, .wantToRead, .didNotFinish]
+
+    /// The shelves Library still draws as plain chips, after the status three
+    /// moved into the dropdown.
+    ///
+    /// **Owned and Unowned stay chips because they're a different question.**
+    /// They cut across the statuses rather than competing with them — you can
+    /// own a book you didn't finish — so they'd be wrong inside a menu whose
+    /// other entries are mutually exclusive with each other and with them.
+    ///
+    /// They're also here because Home's rows need somewhere to land
+    /// (2026-09-07): a row past `homeLimit` ends in *See N more*, which opens
+    /// Library with that shelf's chip lit, and a chip that doesn't exist can't
+    /// light. The status three answer that the same way now — the dropdown
+    /// shows what it's narrowed to.
     ///
     /// Deliberately not `allCases` — that order belongs to `HomeLayout`, and
     /// tying the two together means tuning one silently rearranges the other.
-    ///
-    /// **Owned and Unowned are here because Home's rows need somewhere to
-    /// land** (2026-09-07). A row past `homeLimit` ends in *See N more*, which
-    /// opens Library with that shelf's chip lit — and a chip that doesn't exist
-    /// can't light, which would leave Library quietly filtered with no visible
-    /// control saying so. That's the same failure the year chip is careful to
-    /// avoid, and it's why the row is five chips long now rather than three.
-    static let libraryChips: [Shelf] = [
-        .finished, .wantToRead, .didNotFinish, .owned, .unowned,
-    ]
+    static let libraryChips: [Shelf] = [.owned, .unowned]
 
     /// How many books a Home row draws before it defers to Library. Past this
     /// the row ends in a "See N more" button that opens the Library tab with

@@ -14,7 +14,9 @@ only**, no Swift package dependencies, Swift 6, XcodeGen from `project.yml`.
 **One exception to house rules: this needs a real Apple Developer identity** —
 see Signing.
 
-One target: **`HankReads`**, the iOS app. Portrait iPhone only.
+Two targets: **`HankReads`**, the iOS app (portrait iPhone only), and
+**`HankReadsWatch`**, a read-only watch app embedded in it that lists unowned
+Want to Read books — see *The watch app*.
 
 **The phone is the whole system.** The library lives in one JSON file in the
 app's own storage, every edit is saved immediately, and nothing waits on a
@@ -34,13 +36,13 @@ hand-edit `HankReads.xcodeproj`.
 ```sh
 xcodegen generate
 
-# iOS app (simulator)
+# iOS app (simulator) — builds and embeds the watch app too
 xcodebuild -project HankReads.xcodeproj -scheme HankReads -configuration Debug \
   -destination 'id=<simulator-udid>' build
 
 ```
 
-**After adding/removing any file under `HankReads/` or `Shared/`, re-run
+**After adding/removing any file under `HankReads/`, `HankReadsWatch/` or `Shared/`, re-run
 `xcodegen generate`** — sources are globbed at generation time.
 
 `./scripts/run-sim.sh` does build → install → launch in one step. It used to
@@ -107,11 +109,22 @@ decision). Set `DEVELOPMENT_TEAM` in `project.yml` (or pick the team in Xcode)
 to build for a real device. **Simulator builds need no team**, which is why
 `project.yml` ships without one.
 
+**In practice, as of 2026-09-13, it's built with a free Personal Team**
+(`9NA6KM924Z`, "John Hayes (Personal Team)") — there is no paid account yet, so
+the 7-day expiry above is live. Two consequences worth knowing:
+
+- **`xcodegen generate` wipes a team picked in Xcode**, because `project.yml`
+  has none and the project file is regenerated whole. For command-line device
+  builds pass it instead: `DEVELOPMENT_TEAM=9NA6KM924Z -allowProvisioningUpdates`.
+- **Nothing in the app needs a paid-only capability.** The backup folder is a
+  document-picker grant and the watch link is WatchConnectivity, neither of which
+  takes an entitlement. Keep it that way while the team is free.
+
 ## The data model
 
-Three types in `Shared/`. Its own directory, still, though only one target
-compiles it now: it's the stored data model, and the app's services and views
-are not.
+Three types in `Shared/`. Its own directory because it's the stored data model,
+and the app's services and views are not — and since 2026-09-13 the watch app
+compiles it too.
 
 - **`Book`** — always a *specific edition*, not an abstract work. Identity is
   our own `UUID`: plenty of books have no ISBN, so an external id can't be the
@@ -557,11 +570,14 @@ overwrite it; and the **Edit book** sheet, where what you type is what you meant
 
 ## Library's filter chips (added 2026-09-02)
 
-A horizontally scrolling row of shelf chips under the search field. It's an
-**ordinary first row of the `List`**, so it scrolls away with the large title
-rather than pinning — a `Section` header would pin, which is why it isn't one.
+A horizontally scrolling row under the search field: **sort, status, year, and
+the two flag chips**, in that order. It's an **ordinary first row of the
+`List`**, so it scrolls away with the large title rather than pinning — a
+`Section` header would pin, which is why it isn't one. Three of the five open
+menus and only the flags toggle, but they all wear one look; see the two
+sections below for which is which and why.
 
-Each chip is a `Toggle` wearing **`ChipToggleStyle`**: black on grey, inverting
+Each toggle is a `Toggle` wearing **`ChipToggleStyle`**: black on grey, inverting
 to white on black when lit. It began as the stock `.toggleStyle(.button)`, which
 picks its fill and label colours from the tint and can't produce that pair. The
 `Toggle` is kept rather than dropped to a `Button` so the row still reports an
@@ -569,9 +585,9 @@ on/off state to VoiceOver, and the colours are **semantic** — `.primary` again
 `.systemBackground` — so they invert in dark mode instead of painting a black
 chip onto a black screen.
 
-The look itself lives in **`ChipStyle`, a `ViewModifier`**, because two different
-controls wear it: the shelf toggles and the year menu, which have to be
-indistinguishable apart from the chevron.
+The look itself lives in **`ChipStyle`, a `ViewModifier`**, because four
+different controls wear it: the flag toggles and the sort, status and year
+menus, which have to be indistinguishable apart from the chevron.
 
 ### Two APIs that look right and aren't — don't re-try either
 
@@ -601,23 +617,78 @@ book row is as tall as its 44pt-wide cover, and both empty states carry explicit
 `.font` on the toggle used to fight the control size and was the other half of
 the height.
 
-### Which chips there are (changed 2026-09-07)
+### Which chips there are (changed 2026-09-08)
 
-**`Shelf.libraryChips`, not `Shelf.allCases`** — `[.finished, .wantToRead,
-.didNotFinish, .owned, .unowned]`. Deliberately its own list: `allCases` order
+Two lists, both deliberately their own rather than `allCases` — that order
 belongs to `HomeLayout`, and tying them together means tuning one silently
 rearranges the other.
 
-**Currently Reading is not a chip.** It's the hero card at the top of Home, so
-those books are never more than a tap away, and a chip that usually matched one
-book spent a quarter of a row that already overflowed. The *shelf* is untouched —
-Home still draws it and `shelf(for:)` still returns it.
+- **`Shelf.statusFilters`** — `[.finished, .wantToRead, .didNotFinish]`, drawn
+  as **one chip with a dropdown**, `statusChip`.
+- **`Shelf.libraryChips`** — `[.owned, .unowned]`, still plain toggles.
 
-**Owned and Unowned joined on 2026-09-07**, and not for symmetry: their Home
-rows need a chip to land on when *See N more* opens Library. See *Owning a
-book*. They also close the gap the dropped chip left — a book you're in the
-middle of used to answer to no chip at all, and now turns up under one of these
-like everything else.
+**The status three became one chip on 2026-09-08.** They're mutually exclusive
+by construction — `shelf(for:)` returns exactly one — so three chips implied a
+combination that doesn't exist while eating three quarters of a row that already
+overflowed. The chip reads **"Any status"** unlit, and the narrowed name lit,
+which is also the first time the "nothing lit means everything" rule is stated
+on screen instead of having to be known.
+
+- **The options are sentence-cased** — "Want to read", "Did not finish" — from
+  **`Shelf.filterTitle`**, not `title`. A menu entry is a choice in a sentence,
+  a Home heading is a heading; only the two-word shelves differ and the rest
+  fall through to `title` so they can't drift.
+- **The chevron is the affordance**, exactly as on the year chip, and the two
+  are now indistinguishable apart from what they say — which is the point.
+- **`selectedStatus` filters `filter.shelf` to the three.** It's one field
+  holding either a status or a flag, so with Owned lit the menu correctly says
+  "Any status"; handing the picker a `Shelf` it has no row for draws a blank
+  label. One filter at a time, unchanged from when all five were chips.
+
+**Owned and Unowned stayed chips** because they're a different question: they
+cut across the statuses rather than competing with them (you can own a book you
+didn't finish), so they'd be wrong among menu entries that are exclusive with
+each other and with them.
+
+**Currently Reading is in neither.** It's the hero card at the top of Home, so
+those books are never more than a tap away, and a chip that usually matched one
+book wasn't worth the width. The *shelf* is untouched — Home still draws it and
+`shelf(for:)` still returns it. Owned and Unowned close the gap that leaves: a
+book you're in the middle of turns up under one of them like everything else.
+
+**Everything Home can open still has somewhere to land** — a row past
+`homeLimit` ends in *See N more*, which opens Library filtered to that shelf, and
+a filter with no visible control saying so is the failure this is avoiding. Four
+of the six show in the dropdown's label, two light a chip.
+
+### The sort chip (added 2026-09-08)
+
+**First in the row**, before anything saying which books are in the list —
+sorting applies to whatever the chips leave, so the row reads left to right in
+the order it happens. Same `ChipStyle` and chevron as the other two menus.
+
+- **`LibrarySort`, in `Shared/`, and stored — not a fourth field on
+  `LibraryFilter`.** The filter gets replaced wholesale from outside (Home's
+  *See N more* builds a fresh one), so a sort order living there would quietly
+  reset every time you jumped in from Home. It's `@AppStorage`, like
+  `LibraryRowStyle`: a way of reading a list, not part of the question.
+- **`books(matching:sortedBy:)` defaults to `.standard`**, so every caller but
+  Library is unchanged — and *Default* provably returns the exact order the
+  screen had before the chip existed, which is a check rather than a claim.
+- **The glyph carries the word.** `arrow.up.arrow.down` names the control, so
+  the text can be the current choice; "Default" alone doesn't say default what,
+  and "Sort: Default" is too long for a row that already scrolls. Unlit while
+  it's the default.
+- **Author sorts surname-first**, through `authorLineSurnameFirst` — Steinbeck
+  under S, and *Le Guin* and *van Gogh* keep their particles, since that
+  property already knows about them. Note the consequence: **the Library row
+  still prints the given name first**, so the eye sees "John" at the head of a
+  row filed under S. Home displays surname-first, Library doesn't; making them
+  agree is the fix if that ever grates.
+- **Title breaks the tie**, so one author's books come out stable and readable
+  rather than by date added. No author sorts under `Book.unknownAuthor`.
+- **A–Z only.** Z–A doubles the menu to answer a question nobody asks of their
+  own library.
 
 ### The View menu (added 2026-09-07)
 
@@ -923,6 +994,20 @@ your thumb is the feedback.
   another screen.
 - **No `announce`**, unlike every other `LibraryStore` action. The HUD is for
   changes with no visible result; this one's result is the icon you just tapped.
+- **`OwnedIndicator` shows it in Library rows** (added 2026-09-08), beside the
+  shelf chip: the same two symbols, **not a control**. A second place to change
+  it would put a tap target inside a row whose whole surface is a link to the
+  screen that already has the toggle — and in edit mode, one competing with
+  ticking the row.
+  - It sits **inside** the chip: trailing in standard rows (where the chip
+    aligns to the text column's left edge), leading in compact ones (where the
+    chip holds the row's right edge). The pair reads as one unit either way.
+  - `.frame(maxHeight: .infinity)` gives it the chip's height instead of a
+    guessed constant — a flexible child is proposed the stack's height, and the
+    chip is what sets it — so it can never be the thing that makes a row taller.
+  - Unowned draws an empty `circle` in `.tertiary` rather than drawing nothing.
+    A blank would read as "no information"; the faint circle says "asked and
+    answered", which is the point of an indicator you can't tap.
 
 ### Owned and Unowned are shelves too
 
@@ -943,12 +1028,56 @@ the title for free.
   `homeLimit` ends in *See N more*, which opens Library with that shelf's chip
   lit; a chip that doesn't exist can't light, and the tab would land quietly
   filtered with no visible control saying so. Same failure the year chip avoids.
-  The row is five chips long now and scrolls further — the cost of the jump
-  landing somewhere truthful.
+  Since 2026-09-08 the status three answer that from inside one dropdown,
+  which is what bought the room for these two: the row is a status chip, a year
+  chip and these, rather than the five it briefly was.
 - **They close the one gap in the chip row.** A book you're in the middle of
   used to answer to no chip at all (Currently Reading has none, deliberately);
   it now turns up under Owned or Unowned like everything else. Currently Reading
   still has no chip.
+
+### Bulk editing (added 2026-09-07)
+
+**Edit** in Library's top-left corner turns the rows into checkboxes; a band
+under the chips holds Select All and the actions. **Mark as → Owned / Unowned**
+is the only action so far, and the menu exists because it's where the rest will
+go.
+
+- **Native selection, not hand-drawn circles**: `List(selection:)` plus
+  `\.editMode` in the environment. Nothing draws a tick or intercepts a tap.
+- **The binding is nil unless you're editing**, and that's load-bearing — a
+  `List` handed a selection binding takes the row taps for itself whether or not
+  it's in edit mode, so tapping a book highlighted it instead of opening it.
+  `List` has an initialiser taking an *optional* binding for exactly this.
+- **The band is a row that never comes and goes.** It's collapsed to zero
+  height outside edit mode rather than inserted, because inserting a row and
+  entering edit mode are two different mechanisms — a data-source batch update
+  and the list's editing transition — and the list runs them one after the
+  other: the band slid in smoothly and the checkboxes snapped in behind it. A
+  height change is part of the same pass as the checkboxes. Zero height is
+  genuinely zero because this list already lifts `defaultMinListRowHeight`.
+  It's `.accessibilityHidden` while collapsed.
+- **The band isn't one big button.** It was, while the circle was alone in it —
+  but a `Menu` inside a `Button`'s label never receives its own taps, the same
+  trap as a `Button` inside a `NavigationLink`. The circle keeps a padded target
+  of its own.
+- **`.selectionDisabled()` on every row that isn't a book** — the band, the chip
+  bar, the count line. It says so to the list rather than leaving it to infer,
+  and it keeps their controls tappable while the rows around them are ticked.
+- **Selection holds ids, not books**: a `Book` copied out of the store goes
+  stale the moment anything edits it.
+- **It's pruned to what's listed when the filter changes**, and emptied on the
+  way out of the mode. Ticks that scroll out of view are a bulk action about to
+  touch books you can't see.
+- **"All" means what's listed**, not the whole library, so Select All under a
+  lit chip takes that shelf. Same rule as the pruning, so the two can't
+  disagree.
+- **The bulk `setOwned` announces**, unlike the single-book toggle: nothing in a
+  Library row shows ownership, so marking fifteen books changes nothing you can
+  see and the HUD is the only evidence. It's also **one save for the batch** —
+  the rule is that a change reaches disk before the next thing happens, and a
+  bulk edit is one change. Ids naming no book are skipped rather than failing
+  the batch.
 
 ## Long-press menus on books (added 2026-09-03)
 
@@ -1160,6 +1289,76 @@ Two things make it safe, and both are deliberate:
 
 The harness covers both against a synthesised pre-retirement file.
 
+## The watch app (added 2026-09-13)
+
+`HankReadsWatch` — one scrolling list of every book that's **on the to-read list
+and not owned**, A–Z by author, title and author only. No covers, no taps, no
+actions. It's the list you glance at in a bookshop.
+
+- **The phone decides everything; the watch only draws.** `LibrarySnapshot.watchList`
+  (in `Shared/WatchList.swift`) is Library's own query —
+  `books(matching: .showing(.wantToRead), sortedBy: .author)` minus owned books —
+  so "Want to Read" means exactly what the chip means (a finished book put back
+  on the list counts) and the order is *Author A–Z*, particles and all. The
+  watch receives finished rows and never learns what a session or shelf is, so
+  changing the rules is a phone-only rebuild.
+- **Authors are sent surname-first** (`authorLineSurnameFirst`), unlike
+  Library's rows: on a list sorted by surname, the name you scan by should be
+  the one you read first, and the one that survives truncation on a 46mm screen.
+- **Transport is WatchConnectivity's application context**, not messages or file
+  transfers. A context is "latest state": each update replaces the undelivered
+  one and the watch picks it up whenever it next wakes, phone nearby or not. The
+  list rides as one JSON `Data` value under one key, because a context must be
+  property-list types and this keeps the `Codable` type the single definition of
+  the shape on both ends.
+- **Sent from `HankReadsApp`, not from inside `LibraryStore`** —
+  `.onChange(of: store.snapshot.watchList, initial: true)` into `WatchSync`. The
+  store stays free of WatchConnectivity and so stays harnessable, and because
+  `WatchList` is `Equatable` only a change to the *list* sends anything: starting
+  an owned book or editing a blurb doesn't. `initial` covers launch.
+- **`WatchSync` holds the latest list until it can deliver it** — before
+  activation completes, with no paired watch, or with the watch app not
+  installed, `updateApplicationContext` would throw. `sessionWatchStateDidChange`
+  and `sessionDidDeactivate` forget what was last sent, so a fresh install or a
+  switched watch is always sent the list.
+- **The watch saves what it receives to `watch-list.json`** and reads it in
+  `init`, before the first frame. `receivedApplicationContext` alone would open
+  on an empty state until the session activated.
+- **Two empty states, deliberately different.** Nil — never heard from the
+  phone — says "Open HankReads on your iPhone". An empty list that *arrived*
+  says everything you want to read, you own.
+- **Staleness is bounded by the phone app, and that's fine.** The watch is only
+  as current as the last time the phone app ran — but every edit to the library
+  happens in the phone app, so that's the same as current.
+- **Size ceiling: ~65 KB.** Measured: a 40-character title with a 32-character
+  author is ~96 bytes a row, so about 650 long rows fit. If this list ever
+  outgrows that, `updateApplicationContext` throws `payloadTooLarge` (logged,
+  the watch keeps its last list) and the fix is `transferFile`.
+
+### Build and install notes
+
+- **A single-target watch app** (`WKApplication`, no WatchKit extension),
+  `com.hank.HankReads.watchkitapp`, with `WKCompanionAppBundleIdentifier` pointing
+  at the phone app. XcodeGen's `dependencies: - target: HankReadsWatch` on the iOS
+  target produces the *Embed Watch Content* phase into `Watch/`. Deployment
+  target watchOS 26.0.
+- **The watch compiles all of `Shared/`**, though it only needs `WatchList`: the
+  type lives beside the snapshot query that builds it, and `Shared/` is
+  Foundation-only so it costs nothing on watchOS.
+- **Simulator:** the iPhone 17 Pro is paired with an Apple Watch Series 11
+  (46mm) simulator (`xcrun simctl pair <watch> <phone>`). **Launch the watch app
+  only after the pair reports `(active, connected)`** — launched while it was
+  still `disconnected`, the watch session never finished activating and nothing
+  arrived until the app was relaunched. Install it directly with
+  `simctl install <watch> HankReads.app/Watch/HankReadsWatch.app`.
+- **Real watch:** the provisioning profile has to list the **watch's own UDID**
+  (not its CoreDevice identifier), and building the iOS scheme for the phone
+  does *not* register it. Building the `HankReadsWatch` scheme with the watch as
+  the destination and `-allowProvisioningUpdates` does. Xcode also needs a live
+  connection to the watch — unlocked, Developer Mode on, iPhone and Mac on the
+  same network — or it reports a blank watchOS version against the deployment
+  target.
+
 ## Storage
 
 - **One file**, `library-cache.json` in the app's Application Support directory,
@@ -1277,13 +1476,18 @@ the folder has a plain folder icon, not the app's.**
 
 ### Files
 
-- `Shared/` — compiled into **both** targets; keep it Foundation-only.
+- `Shared/` — compiled into **both** targets (the phone and, since 2026-09-13,
+  the watch); keep it Foundation-only.
+  - `WatchList.swift` — the watch's rows, their application-context encoding,
+    and `LibrarySnapshot.watchList`, which derives them.
   - `Book.swift`, `ReadingSession.swift` — the two stored types.
   - `Shelf.swift` — the derived shelf + snapshot queries, plus Home's
-    ten-per-shelf cap (`homeLimit`, `homeShelf(_:)`).
+    ten-per-shelf cap (`homeLimit`, `homeShelf(_:)`) and the two lists Library
+    filters by: `statusFilters` (the dropdown) and `libraryChips` (the flags).
   - `TitleCase.swift` — title-casing applied once, by `makeBook`, on add.
   - `LibraryFilter.swift` — Library's shelf/year/search value, the query it
-    drives, and the years the year chip offers.
+    drives, the years the year chip offers, and **`LibrarySort`** with the
+    author ordering (the sort is stored, not part of the filter — see there).
   - `AuthorLink.swift` — the author line as an `AttributedString` with each name
     linked, and the URL scheme those links use. Foundation-only on purpose.
   - `LibrarySnapshot.swift` — wire format, `Mutation`, `apply`, `WireFormat`
@@ -1299,6 +1503,10 @@ the folder has a plain folder icon, not the app's.**
   writes to a picked folder.
 - `HankReads/Store/LibraryStore.swift` — the single source of truth on the
   phone. All book/session actions live here.
+- `HankReads/Services/WatchSync.swift` — the phone's WatchConnectivity session;
+  sends the watch its list.
+- `HankReadsWatch/` — the watch app: `HankReadsWatchApp`, `WatchListReceiver`
+  (session delegate + `watch-list.json`), `ToReadListView`.
 - `HankReads/App/Appearance.swift` — light / dark / auto, persisted under one
   key that both the app root and Settings read.
 - `HankReads/App/HomeLayout.swift` — which shelves Home draws and in what order.
@@ -1317,8 +1525,8 @@ the folder has a plain folder icon, not the app's.**
   still dismiss the keyboard.
 - `HankReads/Views/` — `RootView` (tab bar), `HomeView`, `EditHomeView` (**the
   one UIKit screen** — a `UITableView` for its reorder feel), `SearchView`, `EditionPickerView`, `BookDetailsView`, `SessionSheets` (finish /
-  abandon / edit session / edit book), `LibraryView` (search + shelf and year chips, and the same Settings gear Home
-  carries — one `.sheet(isPresented:)` is safe there because it's the only
+  abandon / edit session / edit book), `LibraryView` (search, the sort/status/year menus and the flag chips, bulk
+  edit, and the same Settings gear Home carries — one `.sheet(isPresented:)` is safe there because it's the only
   presenter on that screen),
   `SettingsView`, `ObsidianIntroView` (the what's-new screen behind "Connect an
   Obsidian vault"), `RestoreBackupView` (picking a backup file), `BookNoteView`
@@ -1805,6 +2013,9 @@ swiftc -swift-version 6 -o actiontest main.swift Shared/*.swift \
 swiftc -swift-version 6 -o hudtest main.swift Shared/*.swift \
   HankReads/Services/LocalCache.swift HankReads/Store/LibraryStore.swift
 
+# Watch list: which books, author order, change detection, context round trip, size
+swiftc -swift-version 6 -o watchtest main.swift Shared/*.swift
+
 # Change cover: what the swap keeps, and sessions surviving it through the store
 swiftc -swift-version 6 -o covertest main.swift Shared/*.swift \
   HankReads/App/SearchLanguage.swift HankReads/Store/LibraryStore.swift \
@@ -1938,7 +2149,7 @@ scratch directory is a good enough stand-in for a picker grant.
   no-op for an empty batch, and reduces to `sorted` on an empty wall. Live, the
   same holds against Crime and Punishment: every cover from the first page keeps
   its position and the 208 that arrive go in behind them.
-- *Library filter chips, Home's cap, author links, shelf order, the count, and owning:* 233 checks, against a snapshot holding one book per
+- *Library filter chips and sort, Home's cap, author links, shelf order, the count, and owning:* 250 checks, against a snapshot holding one book per
   shelf plus the two awkward ones — a finished book put back on the to-read
   list, and one never opened whose `wantToRead` flag is already cleared.
   (`wantToRead` in those fixtures mirrors what `LibraryStore` actually leaves
@@ -1991,10 +2202,17 @@ scratch directory is a good enough stand-in for a picker grant.
   stored with only the original four: the arranged order survives, the two new
   shelves are appended, both arrive hidden, and every shelf is still present
   exactly once. (This is why `filtertest` compiles `HomeLayout.swift` — the
-  layout harness's own source didn't survive the session it was written in.) **The chips are the curated three**, Finished
-  first, with the Currently Reading *shelf* still intact for Home and the book
-  being read reachable only by clearing the chips — stated as a check rather
-  than left to be found. **The year chip:** years come back newest first and only
+  layout harness's own source didn't survive the session it was written in.) **The two filter lists are checked apart and together**: the
+  status menu is Finished-first, the chips are the two flags, they don't
+  overlap, and Currently Reading is in neither while its *shelf* stays intact
+  for Home. The menu's sentence casing is asserted against the shelves' Title
+  Case, so a change to either is a failing check rather than a screen nobody
+  looked at. **The sort chip:** *Default* returns byte-for-byte the order the
+  screen already had, author sort files by surname (proven with a pair whose
+  given names sort the other way round), one author's books tie-break on title
+  rather than date added, a book with no author lands under Unknown author, and
+  sorting composes with both a chip and a search instead of replacing them.
+  **The year chip:** years come back newest first and only
   from finished sessions — the year you abandoned a book, an active session's
   year, and a year belonging only to a deleted book are all correctly absent. A
   book read in 2022 and 2026 answers to **both** years. `offersYear` is true for
@@ -2052,13 +2270,17 @@ scratch directory is a good enough stand-in for a picker grant.
   is `.unavailable` — finishing or abandoning with no active session, anything
   on a deleted book — and a deleted book's menu still builds rather than
   trapping.
-- *Status HUD:* 16 checks, through the real store. Each of the eight actions
+- *Status HUD and the bulk Mark as:* 26 checks, through the real store. Each of the eight actions
   raises the announcement it should and nothing announces before anything
   happens; **`moveBackToWantToRead` beats the `setWantToRead` it calls**; the
   HUD can clear it; a repeat of the same action produces the same words with a
   **different id**, which is what `==` compares and what makes the second flash
   appear; every announcement names a symbol; and a store reopened from the same
-  file has the books but **announces nothing**.
+  file has the books but **announces nothing**. **The bulk `setOwned`**
+  (2026-09-07) announces the count — "3 Owned", "1 Unowned" — with the same
+  symbols the BookDetails toggle wears, moves exactly the books named and no
+  others, skips an id naming no book rather than failing the batch, and stays
+  silent when the batch matches nothing or the selection is empty.
 - *Change cover:* 36 checks. Field by field, the swap **keeps** the id,
   `dateAdded`, `wantToRead`, authors, work key, blurb, and the title even when
   the new edition has a different one; it **changes** cover, edition key,
@@ -2070,6 +2292,23 @@ scratch directory is a good enough stand-in for a picker grant.
   second active one keeps both across the swap — same session ids, same rating,
   same review, same shelf, still one book — and all of it **reloads from disk**
   with the new cover and the sessions intact.
+- *Watch list:* 25 checks. Against a fixture with a book in every state: the
+  list is exactly Want to Read ∩ Unowned — owned, currently reading, finished
+  and abandoned (unqueued) books are out; a finished book put back on the list
+  and a never-opened book with its flag cleared are in — ordered by surname
+  (*Le Guin* under L) with title breaking a tie and Unknown author last. Authors
+  come out surname-first, several joined by semicolons. **Change detection:**
+  owning or starting a listed book changes the list; starting an *owned* book
+  and editing a blurb or page count don't, which is what keeps `onChange` from
+  sending on every edit. **The context:** round-trips, holds only `Data`,
+  survives non-Latin and accented text, and an empty dictionary, garbage bytes
+  and a wrong-typed value all read as nil while an empty list reads as a list.
+  **Size:** 600 long rows (~95 bytes each) encode to 57.5 KB.
+- *Watch app in the simulator (2026-09-13):* the iOS build embeds a signed
+  `HankReadsWatch.app` for `watchsimulator`; on a paired iPhone 17 Pro and
+  Series 11 simulator the phone's log shows `updateApplicationContext`, and the
+  watch wrote `{"rows":[{"title":"Stoner","author":"Williams, John"}]}` —
+  the one unowned to-read book in that library — to `watch-list.json`.
 - *App in the simulator:* builds and runs; Home renders the Currently Reading
   card, Finished and Want to Read shelves with real covers and correct shelf
   placement; search results render, including the **no-cover title-card
@@ -2078,6 +2317,9 @@ scratch directory is a good enough stand-in for a picker grant.
   picker → `store.add` → cache, with the chosen edition's metadata.
 
 **Not yet exercised:**
+- **The watch app on real hardware**, and the list updating live after an edit
+  on the phone. The simulator run delivered the list on launch; an edit-driven
+  resend goes through the same `onChange` but hasn't been watched arriving.
 - **Anything requiring a tap.** The terminal has no accessibility permission, so
   the simulator can't be driven; screens were verified by temporarily rooting
   the app at them. Untapped: the tab-bar "+" interception, **both tab re-taps**
@@ -2104,10 +2346,27 @@ scratch directory is a good enough stand-in for a picker grant.
     the filter replacement are covered headlessly; the tile's look at the end of
     a row, and whether the tab change lands on a visibly-lit chip rather than a
     pushed detail page, are taps.
+  - **Bulk editing.** The store side is covered headlessly (the bulk
+    `setOwned`, its announcement, its batching); everything on screen is a tap.
+    Worth watching: whether the band's height change and the checkboxes really
+    move together now, whether the chips still toggle while selecting, and what
+    the long-press menu does to a row that's being ticked.
   - **The View menu and compact rows.** Nothing here is harnessable — it's two
     layouts and a menu. Worth watching: whether a compact row is comfortably
     tappable at two lines of text, whether the badge crowds a long title before
     it truncates, and whether the "View" button sits well opposite the gear.
+  - **The status dropdown and the sort chip** (2026-09-08). What each offers,
+    what it clears and what it returns are all covered headlessly; the row
+    itself is a look. Worth watching: whether "Any status" and "Sort" read as
+    live controls while unlit, whether three chevrons in one row is one too
+    many, whether the row now fits a phone width without scrolling, and whether
+    switching to Author A–Z animates as a rearrangement rather than a new list.
+    Also whether **surname-first ordering looks wrong** against rows that print
+    the given name first — the one place this design might not survive contact.
+  - **The owned indicator in a Library row** (2026-09-08). It takes its height
+    from the chip beside it rather than a constant, so the thing to check is
+    that no row grew — and, in compact mode especially, that a faint `circle`
+    on every unowned book reads as information rather than as clutter.
   - **Ticking Owned or Unowned onto Home.** The shelves, the chips and the
     layout migration are covered headlessly; the edit sheet listing six rows
     instead of four, and how a two-word title sits in a section header, are
@@ -2256,11 +2515,11 @@ the Retired section.
 
 ## Roadmap (not yet built)
 
-- **The Library tab** — searching, shelf chips, a year chip under Finished,
-  newest-added-first, and the landing spot for a tapped author name. **Sorting
-  options and grouping** are what's left; a sort control is the obvious next
-  one, since the order is fixed in `books(matching:)` with no way to change it
-  from the screen — and the *View* menu is now the place to put it.
+- **The Library tab** — searching, a status dropdown, a year chip under
+  Finished, flag chips, Default/Author A–Z sorting, bulk editing, and the
+  landing spot for a tapped author name. **Grouping** is what's left — section
+  headers by author or by year rather than one flat list — and it's the natural
+  companion to the sort chip that landed 2026-09-08.
 - **Reading progress** — a current-page field on the active session, which is
   the most obvious thing the spec leaves out.
 - **Barcode scanning** to add a book by pointing the camera at its ISBN.
