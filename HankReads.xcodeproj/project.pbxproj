@@ -36,12 +36,14 @@
 		889559C7B268012151CE4C08 /* EditionPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED649E1625F4EF0BE3A0B796 /* EditionPickerView.swift */; };
 		8A5AFBEC5C1DE171A680CDCA /* ExpandableText.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4E85C991AB660EE1C3BC75 /* ExpandableText.swift */; };
 		8EF67028869174CB1AEA9064 /* SearchLanguage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6590B9DD214B0071CDEFA915 /* SearchLanguage.swift */; };
+		97C3F3A27C61535987B1B0D2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 183D4F2D65AF5952E069485F /* Assets.xcassets */; };
 		9B1BA92A2A64B1B4D08EEC36 /* SearchReturnKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5134B40291A6A2BE0708859 /* SearchReturnKey.swift */; };
 		9C2F2AC908DA361158F3E0C1 /* LibrarySnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88A9B75F674CB60447E7866E /* LibrarySnapshot.swift */; };
 		9D50A8101502DC694615216B /* TitleCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 890536356A5CC69160A83B1C /* TitleCase.swift */; };
 		9E08B2F11FB25C7DC9A9F8DF /* AuthorLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02ED84244A797C2A5BDB45F5 /* AuthorLink.swift */; };
 		A64B094014BA56923D80F5F5 /* WatchList.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFF8B3E90D220C73120E782B /* WatchList.swift */; };
 		AF4C70FAAE6A7A0968174260 /* MarkdownText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5665858C95E9685E0E1FB9 /* MarkdownText.swift */; };
+		B45330F4FC4FBE91B9066CEA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1E42B2BAB34CFBC9B229575 /* Assets.xcassets */; };
 		BBBB7962B4F3398E98D52EE1 /* BookNoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EE3C33A8088C0FBE0FA0D9A /* BookNoteView.swift */; };
 		BC144E1B46E7FC5E455C4E7B /* LibraryFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24660F308C3222656F139520 /* LibraryFilter.swift */; };
 		BE8B1C638FA5F795D42C3D55 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD11DEF8FCC3FBF950B522D6 /* SearchView.swift */; };
@@ -93,6 +95,7 @@
 		08C0FED03E35C53C9AC249DF /* BookActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookActions.swift; sourceTree = "<group>"; };
 		08CB4A92914EDF2927E2F5D5 /* CachedAsyncImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CachedAsyncImage.swift; sourceTree = "<group>"; };
 		112571E79B6DE981CDEEACA5 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		183D4F2D65AF5952E069485F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		24660F308C3222656F139520 /* LibraryFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryFilter.swift; sourceTree = "<group>"; };
 		275ADDB3FEE94B112BA3A8B2 /* Book.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Book.swift; sourceTree = "<group>"; };
 		344EBDD747A0831D8CA181E6 /* ReadingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingSession.swift; sourceTree = "<group>"; };
@@ -115,6 +118,7 @@
 		890536356A5CC69160A83B1C /* TitleCase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TitleCase.swift; sourceTree = "<group>"; };
 		934323C1A0C33724A7CBF75A /* SessionSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionSheets.swift; sourceTree = "<group>"; };
 		98CDAEBB9E36C51801F80D5E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		A1E42B2BAB34CFBC9B229575 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A3E8F04B4FEC686852CCE6F9 /* Appearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Appearance.swift; sourceTree = "<group>"; };
 		AB083B446CF7A9FD373EC9C8 /* HankReadsWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HankReadsWatchApp.swift; sourceTree = "<group>"; };
 		B82A58E97077C984FF740642 /* MarkdownBlock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlock.swift; sourceTree = "<group>"; };
@@ -131,7 +135,7 @@
 		D5AA79F70DB92AC14F1CCCC0 /* LocalCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCache.swift; sourceTree = "<group>"; };
 		E3BE123749E3EC312CC852A4 /* LibrarySearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySearch.swift; sourceTree = "<group>"; };
 		E720DBC8D14BD56FF43CD232 /* WatchSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSync.swift; sourceTree = "<group>"; };
-		EC0939F0F7755016858F50CE /* HankReads.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HankReads.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EC0939F0F7755016858F50CE /* HankReads.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HankReads.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		ED649E1625F4EF0BE3A0B796 /* EditionPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditionPickerView.swift; sourceTree = "<group>"; };
 		EFB16315B5182155808AC9DD /* BookContextMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookContextMenu.swift; sourceTree = "<group>"; };
 		F00847D8B315C34CC7FAD1FF /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
@@ -160,6 +164,7 @@
 		3C60172E888CE849A7BA06B9 /* HankReads */ = {
 			isa = PBXGroup;
 			children = (
+				183D4F2D65AF5952E069485F /* Assets.xcassets */,
 				4381BDB8DFC81AD56AC392E1 /* Info.plist */,
 				848D91C8FB38DB5292C1D883 /* App */,
 				B629CEC105F0A882C0E97DDB /* Services */,
@@ -232,6 +237,7 @@
 		A17191BF3E5417AAFA43F00E /* HankReadsWatch */ = {
 			isa = PBXGroup;
 			children = (
+				A1E42B2BAB34CFBC9B229575 /* Assets.xcassets */,
 				AB083B446CF7A9FD373EC9C8 /* HankReadsWatchApp.swift */,
 				CD15082636D099D238BE5126 /* Info.plist */,
 				F13C2B294D9F47C47B39C134 /* ToReadListView.swift */,
@@ -278,6 +284,7 @@
 			buildConfigurationList = 0C62052C1817F991ED6FAF0D /* Build configuration list for PBXNativeTarget "HankReadsWatch" */;
 			buildPhases = (
 				15BE9FA763C9E75AB99F6BF1 /* Sources */,
+				A78D4D744A8358437C78BB85 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -295,6 +302,7 @@
 			buildConfigurationList = A8828ECC52526C58921698CE /* Build configuration list for PBXNativeTarget "HankReads" */;
 			buildPhases = (
 				A0BD26E7EB8FC99F6ECABEDF /* Sources */,
+				9B281CF222925E8DE8F41094 /* Resources */,
 				F1165D22EBF2A259B5491ED3 /* Embed Watch Content */,
 			);
 			buildRules = (
@@ -345,6 +353,25 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		9B281CF222925E8DE8F41094 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				97C3F3A27C61535987B1B0D2 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A78D4D744A8358437C78BB85 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B45330F4FC4FBE91B9066CEA /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		15BE9FA763C9E75AB99F6BF1 /* Sources */ = {
@@ -432,7 +459,6 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = 9NA6KM924Z;
 				INFOPLIST_FILE = HankReads/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -451,7 +477,6 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = 9NA6KM924Z;
 				INFOPLIST_FILE = HankReads/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -469,7 +494,6 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = 9NA6KM924Z;
 				INFOPLIST_FILE = HankReadsWatch/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.hank.HankReads.watchkitapp;
 				PRODUCT_NAME = HankReadsWatch;
@@ -484,7 +508,6 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = 9NA6KM924Z;
 				INFOPLIST_FILE = HankReadsWatch/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.hank.HankReads.watchkitapp;
 				PRODUCT_NAME = HankReadsWatch;

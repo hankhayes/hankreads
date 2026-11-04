@@ -1507,6 +1507,22 @@ the folder has a plain folder icon, not the app's.**
   sends the watch its list.
 - `HankReadsWatch/` — the watch app: `HankReadsWatchApp`, `WatchListReceiver`
   (session delegate + `watch-list.json`), `ToReadListView`.
+- `HankReads/Assets.xcassets`, `HankReadsWatch/Assets.xcassets` — the app icon
+  (added 2026-10-26), the same art in both: one single-size 1024×1024 PNG per
+  `AppIcon.appiconset`, `platform` `ios` and `watchos` respectively. Each target
+  names it with `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon` in `project.yml`.
+  - **Since 2026-11-02 the art is the old wooden iBooks icon** (`ibooks.webp`,
+    1000×1000). It arrived with its rounded corners already cut out as
+    transparency, which iOS doesn't want — the system rounds the icon itself, and
+    an alpha channel fails App Store validation. So the corners were **filled by
+    mirroring each column's wood across the point it turns opaque** (the grain is
+    vertical, so it carries on unbroken), then the image was upscaled to 1024 and
+    **flattened to no alpha**. iOS's mask cuts deeper than the baked-in rounding,
+    so almost none of the filled wood is ever on screen.
+  - Apple's artwork: fine on his own phone, not something that could ship to the
+    App Store. The previous icon (from `hankreads-app-icon.png`, 1080 with alpha)
+    is kept at `~/personal-dev/hankreads-icon-backup/AppIcon-before-ibooks.png`,
+    since `Assets.xcassets` isn't in git yet.
 - `HankReads/App/Appearance.swift` — light / dark / auto, persisted under one
   key that both the app root and Settings read.
 - `HankReads/App/HomeLayout.swift` — which shelves Home draws and in what order.
@@ -1865,10 +1881,39 @@ either way; the harness is what caught it.)
   so a hit renders **synchronously with no task**, avoiding the cancellation
   path entirely. Ported from the `open-ended-mobile` project
   (`~/developer/open-ended-mobile`), which hit the same thing in carousels.
-- **"Add" is a `role: .search` tab — don't rebuild it by hand.** iOS 26 lays a
-  search-role tab out as its **own button, detached from the tab-bar capsule**
-  and positioned by the system. It also keeps the `plus` symbol we pass rather
-  than forcing a magnifying glass. Two earlier attempts are worth not repeating:
+- **"Add" is a `role: .search` tab on iOS 26 and `role: .prominent` on 27 —
+  don't rebuild it by hand.** iOS 26 lays a search-role tab out as its **own
+  button, detached from the tab-bar capsule** and positioned by the system. It
+  also keeps the `plus` symbol we pass rather than forcing a magnifying glass.
+  - **iOS 27 broke that, and `addTabRole` in `RootView` is the fix**
+    (2026-11-03). 27 detaches exactly one tab, the *prominent* one
+    (`UITabBarController.prominentTabIdentifier`, new in 27). A search tab only
+    becomes prominent by default when it auto-activates its search field
+    (`UISearchTab.automaticallyActivatesSearch`, i.e. SwiftUI's
+    `.tabViewSearchActivation(.searchTabSelection)`). `SearchView` builds its own
+    `TextField`, so the plus fell back *into* the capsule as a labelled third tab.
+    **`TabRole.prominent`** (27+) asks for the detached slot outright; 26 has no
+    such case and keeps `.search`. Seen side by side in an iOS 27.0 simulator:
+    `.search` sits in the capsule, `.prominent` is the separate circle.
+    `.tabViewSearchActivation(.searchTabSelection)` would presumably detach it
+    too, but **wasn't tried**: it activates a system search field on selection,
+    and `SearchView` has none — it's a `.searchable`-style flow this screen
+    deliberately doesn't use.
+  - **`.prominent` loses the fade.** 26's search tab cross-fades in and out; a
+    prominent tab switches like any tab, a hard cut, and neither SwiftUI nor
+    `UITabBarController` has a setting for a tab switch's animation (the
+    delegate's animation controller is SwiftUI's to own). `RootView.fadingSearch`
+    puts it back on 27 only: `UIView.transition(with: window,
+    .transitionCrossDissolve)` around the selection change, the same trick as
+    `Appearance.apply`. It wraps every way in and out of search — the plus, the
+    plus again, Cancel, a finished add, and tapping Home or Library from search —
+    and nothing else. **0.25s**, because the old fade ended inside
+    `SearchView`'s 300ms wait before focusing the field. The tab bar fades with
+    the window, as it did before; the keyboard is in its own window and slides.
+  - **The iOS 27.1 simulator runtime only runs "iPhone Duo"**; probe 27 on an
+    iPhone 17 Pro with the 27.0 runtime.
+
+  Two earlier attempts are worth not repeating:
   - **An ordinary tab with an intercepted selection binding.** Functionally fine,
     but the tab bar is UIKit underneath and **animates its selection capsule
     toward whatever you tap** before SwiftUI ever sees the binding, so the

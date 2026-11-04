@@ -1,7 +1,26 @@
 import SwiftUI
+import UIKit
 
-/// Home and Library as tabs, plus **adding a book as a search-role tab** —
-/// which iOS 26 renders as its own button detached from the tab bar capsule.
+/// Home and Library as tabs, plus **adding a book as a tab the system detaches
+/// from the capsule** — `role: .search` on iOS 26, `role: .prominent` on 27.
+///
+/// ## Why the role depends on the OS (2026-11-03)
+///
+/// **iOS 27 stopped detaching a plain search tab.** It now detaches one tab,
+/// the *prominent* one (`UITabBarController.prominentTabIdentifier`), and a
+/// search tab only gets that by default when it auto-activates a search field
+/// (`automaticallyActivatesSearch`). `SearchView` draws its own `TextField`, so
+/// on 27 the plus fell back into the capsule as a third tab, label and all.
+/// `TabRole.prominent` (new in 27) asks for the detached slot outright.
+/// Confirmed in the iOS 27.0 simulator: `.search` draws inside the capsule,
+/// `.prominent` draws the separate circle. 26 has no `.prominent`, so it keeps
+/// `.search`, which still detaches there.
+///
+/// **The fade went with it.** 26's search tab cross-fades in and out; a
+/// prominent tab switches like any other tab, which is a hard cut. There's no
+/// API for a tab switch's animation, so `fadingSearch` puts it back on 27 the
+/// way `Appearance` repaints: a cross-dissolve on the window around the
+/// selection change. See CLAUDE.md.
 ///
 /// ## Why `role: .search`
 ///
@@ -21,15 +40,15 @@ import SwiftUI
 ///
 /// The detached button reads **`plus`** (2026-09-07), not a magnifying glass:
 /// what it opens is Open Library, and the only thing you can do there is add a
-/// book. The role stays `.search` because the role is about *placement* — it's
-/// what puts the button outside the capsule — and the screen behind it really
-/// is a search field.
+/// book. The role is about *placement* — it's what puts the button outside the
+/// capsule — not about what the screen does.
 ///
 /// Searching your **own** library is a different question, and it's answered by
 /// **re-tapping Library** rather than by a second button. Only one tab can hold
 /// the detached slot: a second `role: .search` tab falls back *into* the
-/// capsule (measured in a throwaway probe app, and `.tabPlacement(.pinned)`
-/// doesn't move it), where intercepting its selection brings back the capsule
+/// capsule (measured on iOS 26 in a throwaway probe app, and
+/// `.tabPlacement(.pinned)` doesn't move it; on 27 the slot is explicitly one
+/// `prominentTabIdentifier`), where intercepting its selection brings back the capsule
 /// slide this design exists to avoid. A long press isn't an option either —
 /// `Tab` takes no gestures, and reaching the bar's UIKit internals to add one
 /// is exactly the fight that produced the two failures above.
@@ -78,7 +97,7 @@ struct RootView: View {
             // detached button draws no label — the title is what VoiceOver
             // reads, and "Search" beside a plus would be a riddle.
             Tab("Add a book", systemImage: "plus",
-                value: TabItem.search, role: .search) {
+                value: TabItem.search, role: addTabRole) {
                 SearchView(onClose: closeSearch, onAdded: openAddedBook)
             }
         }
@@ -91,6 +110,16 @@ struct RootView: View {
         // *both* browsing stacks, so passing a closure would mean a parameter
         // on Home and Library that neither of them uses.
         .environment(\.showAuthor, showAuthor)
+    }
+
+    /// What puts the plus outside the capsule — a different role per OS; see
+    /// the type's doc.
+    private var addTabRole: TabRole {
+        if #available(iOS 27, *) {
+            return .prominent
+        } else {
+            return .search
+        }
     }
 
     /// Home's "See N more": open Library showing exactly that shelf.
@@ -141,7 +170,38 @@ struct RootView: View {
     }
 
     private func closeSearch() {
-        selection = lastBrowsedTab
+        fadingSearch { selection = lastBrowsedTab }
+    }
+
+    /// Going into or out of search, with the cross-fade iOS 26 gave the search
+    /// tab for free and 27's prominent tab doesn't.
+    ///
+    /// UIKit snapshots the window as it was and dissolves to whatever the change
+    /// renders, the same mechanism `Appearance.apply` uses. That's why this
+    /// works around a SwiftUI state change: the new tab is drawn before the
+    /// frame is committed, and the transition fades between the two. The tab bar
+    /// fades with everything else, which is what the old one did too. The
+    /// keyboard is in its own window, so it still slides.
+    ///
+    /// 0.25s: the old fade finished inside `SearchView`'s 300ms wait before it
+    /// focuses its field. On 26 the change is made bare, since the system is
+    /// already fading and a second dissolve would be stacked on top of it.
+    private func fadingSearch(_ change: @escaping () -> Void) {
+        guard #available(iOS 27, *),
+              let window = UIApplication.shared.connectedScenes
+                  .compactMap({ $0 as? UIWindowScene })
+                  .flatMap(\.windows)
+                  .first(where: \.isKeyWindow)
+        else {
+            change()
+            return
+        }
+        UIView.transition(
+            with: window,
+            duration: 0.25,
+            options: [.transitionCrossDissolve, .allowAnimatedContent],
+            animations: change
+        )
     }
 
     /// Leaves search and lands on the new book's page.
@@ -150,11 +210,13 @@ struct RootView: View {
     /// just added, and Back goes to the shelf — not to whatever detail page you
     /// happened to have open before searching.
     private func openAddedBook(_ bookID: UUID) {
-        switch lastBrowsedTab {
-        case .library: libraryPath = [bookID]
-        default:       homePath = [bookID]
+        fadingSearch {
+            switch lastBrowsedTab {
+            case .library: libraryPath = [bookID]
+            default:       homePath = [bookID]
+            }
+            selection = lastBrowsedTab
         }
-        selection = lastBrowsedTab
     }
 
     /// **Both re-taps live here**, because a second tap on the selected tab is
@@ -199,7 +261,13 @@ struct RootView: View {
                 }
                 // Remember the real tab so closing search returns where you were.
                 if new != .search { lastBrowsedTab = new }
-                selection = new
+                // Into search, or out of it by tapping Home or Library, fades;
+                // Home ↔ Library stays the ordinary instant tab switch.
+                if new == .search || selection == .search {
+                    fadingSearch { selection = new }
+                } else {
+                    selection = new
+                }
             }
         )
     }
