@@ -1,18 +1,32 @@
 import SwiftUI
 import Observation
 
-/// Debounced Open Library search.
+/// Open Library search, run **when you press Search** — not as you type.
 ///
-/// The debounce matters: without it every keystroke fires a request, and
-/// out-of-order responses make results flicker between queries. Each new query
-/// cancels the previous task outright, so only the latest one can ever land.
+/// **Submit-only since 2026-11-04** (the owner's call). It was search-as-you-
+/// type behind a 300 ms debounce, so any pause mid-word ("crim") searched for
+/// what was in the field, and with Open Library taking 3.5–9.5 s to answer,
+/// results for half a word turned up while you were still typing. Live results
+/// bought little at that speed. Now typing does nothing but edit the field, and
+/// the keyboard's 🔍 key runs the search (it shows ✓ on an empty field, where
+/// it leaves instead — see `SearchView.submit`).
+///
+/// Each search still cancels the previous one outright, so only the latest can
+/// ever land.
 @MainActor
 @Observable
 final class BookSearchModel {
+    /// What's in the field. **Typing doesn't search.** Emptying the field does
+    /// clear everything, since the results no longer belong to anything on
+    /// screen, and any edit drops the "keep typing" note, which was about the
+    /// text you've just changed.
     var query = "" {
         didSet {
             guard query != oldValue else { return }
-            scheduleSearch()
+            needsMore = false
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                clear()
+            }
         }
     }
 
@@ -26,8 +40,11 @@ final class BookSearchModel {
         didSet {
             guard language != oldValue else { return }
             UserDefaults.standard.set(language.rawValue, forKey: SearchLanguage.storageKey)
-            // No debounce: a menu pick is one deliberate act, not typing.
-            scheduleSearch(debounced: false)
+            // Re-runs the search whose results are on screen, in the new
+            // language — a menu pick is a deliberate act, like pressing Search.
+            // Nothing searched yet means nothing to re-run, and it's the
+            // *searched* text, not whatever has been typed since.
+            if let searchedQuery { run(searchedQuery) }
         }
     }
 
@@ -43,6 +60,16 @@ final class BookSearchModel {
     private(set) var errorMessage: String?
     private(set) var hasSearched = false
 
+    /// The text the results on screen were searched for. Not the same as
+    /// `query` once you type after searching, which is why "No results for…"
+    /// reads this rather than the field.
+    private(set) var searchedQuery: String?
+
+    /// Set when Open Library won't take the query: under three letters, or a
+    /// lone very common word. The screen says "keep typing" rather than
+    /// nothing, because a press that silently does nothing reads as a dead key.
+    private(set) var needsMore = false
+
     private var searchTask: Task<Void, Never>?
     private let client = OpenLibraryClient()
 
@@ -55,55 +82,85 @@ final class BookSearchModel {
     /// **`language` is deliberately not reset.** It's a preference, not part of
     /// a query — clearing it would mean re-picking English on every search.
     func reset() {
-        searchTask?.cancel()
-        searchTask = nil
         query = ""
-        results = []
-        errorMessage = nil
-        hasSearched = false
-        isSearching = false
+        clear()
     }
 
-    private func scheduleSearch(debounced: Bool = true) {
-        searchTask?.cancel()
+    /// Whether Open Library will take this query at all (2026-11-04).
+    ///
+    /// Measured against the live API with the app's own request: one or two
+    /// characters return **HTTP 422, "Query too short, must be at least 3
+    /// characters"**. Spaces don't count toward the three: "a b" (three
+    /// characters, two letters) came back **HTTP 500 after 10 s**. Below the
+    /// line nothing is sent and the screen says to keep typing.
+    static func isSearchable(_ trimmed: String) -> Bool {
+        trimmed.filter { !$0.isWhitespace }.count >= 3
+    }
 
+    /// The Search key, on a field with something in it.
+    func search() {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            results = []
-            errorMessage = nil
-            hasSearched = false
-            isSearching = false
+        guard Self.isSearchable(trimmed) else {
+            clear()
+            needsMore = true
             return
         }
+        run(trimmed)
+    }
+
+    private func run(_ trimmed: String) {
+        searchTask?.cancel()
+        searchedQuery = trimmed
+        needsMore = false
+        errorMessage = nil
+        isSearching = true
 
         searchTask = Task {
-            if debounced {
-                // Let typing settle before hitting the network.
-                try? await Task.sleep(for: .milliseconds(300))
-                guard !Task.isCancelled else { return }
-            }
-
-            isSearching = true
-            defer { isSearching = false }
-
+            let outcome: Result<[OpenLibraryClient.WorkResult], any Error>
             do {
-                let found = try await client.search(trimmed, language: language)
-                guard !Task.isCancelled else { return }
-                results = found
-                errorMessage = nil
-                hasSearched = true
+                outcome = .success(try await client.search(trimmed, language: language))
             } catch {
-                guard !Task.isCancelled else { return }
+                outcome = .failure(error)
+            }
+            // A cancelled search was replaced by a newer one, which owns every
+            // field below — including `isSearching`, which a stale task
+            // clearing would switch the spinner off mid-search.
+            guard !Task.isCancelled else { return }
+            isSearching = false
+
+            switch outcome {
+            case .success(let found):
+                results = found
+                hasSearched = true
+            case .failure(OpenLibraryError.httpStatus(422)):
+                // Open Library refusing the query, not failing: a lone very
+                // common word ("the", "of") is rejected the same way a short
+                // query is. So it's "keep typing", not "Search failed".
+                results = []
+                hasSearched = false
+                needsMore = true
+            case .failure(let error):
                 results = []
                 errorMessage = error.localizedDescription
                 hasSearched = true
             }
         }
     }
+
+    private func clear() {
+        searchTask?.cancel()
+        searchTask = nil
+        results = []
+        errorMessage = nil
+        hasSearched = false
+        isSearching = false
+        searchedQuery = nil
+        needsMore = false
+    }
 }
 
 /// Full-screen search, shown by the detached "+" button that `RootView`
-/// declares as a `role: .search` tab. Per the spec the keyboard is up and the
+/// declares as a search-role tab (`.prominent` on iOS 27). Per the spec the keyboard is up and the
 /// field focused the instant it appears, so you can start typing without a tap.
 ///
 /// It's the **content of a tab**, not a presented sheet, which means
@@ -211,18 +268,24 @@ struct SearchView: View {
     /// The keyboard's Search key. **Nothing typed means "I'm done"** — the same
     /// reading as a tap on the blank area below the field, and the same rule
     /// Library's field follows, so the key means one thing across the app.
-    ///
-    /// With a query it only drops the keyboard. There's nothing to submit —
-    /// searching is as-you-type — and the results underneath are the reason
-    /// you're here, so leaving would throw away what you asked for.
-    ///
     /// `leave()`, not `cancel()`: an empty field has nothing to forget.
+    ///
+    /// **With a query it runs the search** (since 2026-11-04 — it used to only
+    /// drop the keyboard, when searching was as-you-type) and puts the keyboard
+    /// away so the results can be read.
+    ///
+    /// A query Open Library won't take drops the keyboard too, under the "keep
+    /// typing" note. Keeping it up was tried: submitting ends editing on its
+    /// own and SwiftUI has no way to stop that, so asking for focus back made
+    /// the keyboard visibly drop and spring up again — worse than a tap on the
+    /// field to carry on.
     private func submit() {
         if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             leave()
-        } else {
-            fieldFocused = false
+            return
         }
+        model.search()
+        fieldFocused = false
     }
 
     /// Leaves search. Drops focus first so returning starts from a clean state
@@ -264,7 +327,26 @@ struct SearchView: View {
             TextField("Title, author, or ISBN", text: $model.query)
                 .focused($fieldFocused)
                 .textInputAutocapitalization(.never)
-                .submitLabel(.search)
+                // **✓ while empty, 🔍 once something's typed** (2026-11-04):
+                // with nothing typed the key leaves search (see `submit`), and
+                // ✓ says so where 🔍 promised a search. The owner asked for
+                // `keyboard.chevron.compact.down`, but the key only comes in
+                // fixed types and Done's ✓ is the nearest.
+                .submitLabel(model.query.isEmpty ? .done : .search)
+                // `.submitLabel` sets the key's type but **doesn't redraw a
+                // keyboard that's already up** — typing a letter left the ✓ in
+                // place. `reloadInputViews()`, sent to whatever is first
+                // responder (this field), is what redraws it. Deferred a turn
+                // so SwiftUI has handed the new type to the field first, and
+                // only when emptiness flips, not on every keystroke.
+                .onChange(of: model.query.isEmpty) {
+                    Task { @MainActor in
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.reloadInputViews),
+                            to: nil, from: nil, for: nil
+                        )
+                    }
+                }
                 .onSubmit(submit)
 
             if !model.query.isEmpty {
@@ -291,8 +373,21 @@ struct SearchView: View {
             } description: {
                 Text(error)
             }
-        } else if model.results.isEmpty && model.hasSearched && !model.isSearching {
-            ContentUnavailableView.search(text: model.query)
+        } else if model.needsMore {
+            ContentUnavailableView(
+                "Keep typing",
+                systemImage: "character.cursor.ibeam",
+                description: Text("Open Library needs at least three letters, and more than a common word like \u{201C}the\u{201D} on its own.")
+            )
+        } else if model.results.isEmpty && model.isSearching {
+            // The first search of a query, with nothing on screen yet. Open
+            // Library takes seconds, and with the keyboard just put away a
+            // blank screen for that long reads as nothing happening.
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if model.results.isEmpty && model.hasSearched {
+            // The searched text, not the field's: you may have typed since.
+            ContentUnavailableView.search(text: model.searchedQuery ?? model.query)
         } else if model.results.isEmpty {
             // Idle: the keyboard already fills the screen, so say nothing.
             Spacer()

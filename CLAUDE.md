@@ -315,6 +315,27 @@ GET /works/<id>/editions.json        → every edition — this is the cover pic
   `?language=eng` on Crime and Punishment still returns all 1,179 with a German
   edition second. Every language decision about editions is made on our side of
   the wire, out of the records we hold.
+- **`search.json` refuses short and too-common queries** (measured
+  2026-11-04). One or two characters → **HTTP 422 "Query too short, must be at
+  least 3 characters"**; a lone very common word (`the`, `of`) → **422 "the
+  following queries are not allowed"**; `a b` → **HTTP 500 after 10 s**. With
+  search-as-you-type, every pause on a letter or two used to show "Search
+  failed". `BookSearchModel.isSearchable` wants three non-space characters
+  before anything is sent, and a 422 reads as "Keep typing" rather than an
+  error. Ordinary searches took **3.5–9.5 s** from here (`dune` 3.5 s,
+  `le guin` 9.6 s).
+- **Add a Book searches when you press 🔍, not as you type** (2026-11-04, the
+  owner's call). It was as-you-type behind a 300 ms debounce, so a pause
+  mid-word ("crim") searched for half a word, and at Open Library's speed those
+  results landed while he was still typing. Now typing only edits the field;
+  the key runs `BookSearchModel.search()`, which shows a spinner until the
+  first results arrive, "Keep typing" for a query Open Library won't take, and
+  "No results for" the *searched* text (`searchedQuery`), not whatever's been
+  typed since. Emptying the field clears everything; changing language re-runs
+  the search on screen. The keyboard goes down on every press, "Keep typing"
+  included — submitting ends editing and SwiftUI can't stop it, so asking for
+  focus back made the keyboard drop and spring up again. Library's own search
+  is unchanged: it filters the books on the phone, instantly, as you type.
 - **A missing cover is really missing — don't go looking for it.** Measured on
   12 coverless editions of Crime and Punishment: the edition's *own* record has
   no `covers` either, and both `covers.openlibrary.org/b/olid/<key>-M.jpg` and
@@ -577,7 +598,16 @@ overwrite it; and the **Edit book** sheet, where what you type is what you meant
 A horizontally scrolling row under the search field: **sort, status, year, and
 the two flag chips**, in that order. It's an **ordinary first row of the
 `List`**, so it scrolls away with the large title rather than pinning — a
-`Section` header would pin, which is why it isn't one. Three of the five open
+`Section` header would pin, which is why it isn't one.
+
+**Except while searching (2026-11-04): then it *is* the section header, and
+pins under the search field** so the chips stay in reach as the results scroll
+(the owner's ask). `LibraryView.chipsPinned` is `search.isPresented`; the row is
+dropped and the header filled, or the other way round. The swap happens as
+search opens or closes, when row and header occupy the same spot, so nothing
+moves; checked at 30 fps in an iOS 27.0 simulator for open, scroll, scroll
+back and close. An empty header takes no space, so the non-search layout is
+unchanged. Three of the five open
 menus and only the flags toggle, but they all wear one look; see the two
 sections below for which is which and why.
 
@@ -906,9 +936,11 @@ long press on the existing one isn't reachable.
 
 - **It lives in `RootView.tabSelection`**, beside the plus's own re-tap, because
   a second tap on the selected tab is only observable when the binding is
-  written with the value it already holds. Library can't see that, which is why
-  `searchingLibrary` is `RootView` state handed down as a `@Binding` rather than
-  `@State` on the screen that uses it.
+  written with the value it already holds. Library can't see that, so
+  `RootView` sends it a `LibraryRequest(.focusSearch)`. **The search state
+  itself (`LibrarySearch`) is Library's own `@State`**, since 2026-11-04; it was
+  `RootView` state handed down as a `@Binding`, and that broke the ✕ animation.
+  See *Library's search state lives in Library* in the Gotchas.
 - **A pushed book is popped first.** One re-tap on a detail page means "go back
   to the list", the way it does everywhere else on iOS; focusing a field on a
   screen buried under a detail page would raise a keyboard over nothing. Search
@@ -939,7 +971,7 @@ long press on the existing one isn't reachable.
   field is empty and the tap produces nothing at all — no submit reaches
   SwiftUI, which is why `.onSubmit(of: .search)` couldn't do this alone. The
   field arrives from `UITextField.textDidBeginEditingNotification` rather than
-  being dug out of the view hierarchy (`searchReturnKeyAlwaysEnabled()`), and
+  being dug out of the view hierarchy (`searchReturnKey()`), and
   the observer ignores anything that isn't a `UISearchTextField` — which in this
   app is Library's field and nothing else, since `SearchView` builds its own
   `TextField`. Submit on an **empty** field leaves search altogether — nothing
@@ -1537,12 +1569,14 @@ the folder has a plain folder icon, not the app's.**
 - `HankReads/App/LibraryRowStyle.swift` — standard or compact rows in Library.
   A `UserDefaults` preference, same deal as `Appearance`.
 - `HankReads/App/LibrarySearch.swift` — whether Library's search field is
-  focused and what's selected in it. Not a preference and not stored; it's here
-  because it's a small value type rather than a screen, and because `RootView`
-  owns it on Library's behalf.
-- `HankReads/Views/Components/SearchReturnKey.swift` — the one UIKit trait
+  focused and what's selected in it, plus **`LibraryRequest`**, the one-way
+  message `RootView` sends Library (a jump in, or the re-tap). Not a preference
+  and not stored; here because they're small value types rather than screens.
+  `LibraryView` owns the `LibrarySearch`.
+- `HankReads/Views/Components/SearchReturnKey.swift` — the UIKit traits
   Library's search field needs: an always-live Search key, so an empty field can
-  still dismiss the keyboard.
+  still dismiss the keyboard, and the key's ✓-while-empty look (see the Search
+  key gotcha).
 - `HankReads/Views/` — `RootView` (tab bar), `HomeView`, `EditHomeView` (**the
   one UIKit screen** — a `UITableView` for its reorder feel), `SearchView`, `EditionPickerView`, `BookDetailsView`, `SessionSheets` (finish /
   abandon / edit session / edit book), `LibraryView` (search, the sort/status/year menus and the flag chips, bulk
@@ -1582,16 +1616,23 @@ sideways, and Library is already the screen with the field and the chips.
 ### Getting there needs three things, not one
 
 `RootView.showEverything(_:)` owns it, because changing tabs and lighting
-Library's chip are both outside Home's reach. **Library's `LibraryFilter` is a
-`@Binding` from `RootView`**, not its own `@State`, for this. Missing any of the
-three lands you somewhere else entirely:
+Library's chip are both outside Home's reach. **Library's `LibraryFilter` is
+Library's own `@State`, and `RootView` replaces it by sending a
+`LibraryRequest(.show(_:))`** (since 2026-11-04; it used to be a `@Binding` from
+`RootView`, which is what broke the search ✕ animation — see *Library's search
+state lives in Library* in the Gotchas). Missing any of the three lands you
+somewhere else entirely:
 
 - **`libraryPath = []`** — otherwise the tab restores whatever book detail was
   pushed last and the list is never seen.
-- **`libraryFilter = .showing(shelf)`** — a *replacement*, not an assignment to
+- **`.show(.showing(shelf))`** — a *replacement*, not an assignment to
   `.shelf`. Library keeps its filter between visits, so a leftover search or
   year chip would silently narrow the shelf you just asked for. That the three
-  filters are one value is what makes this impossible to half-do.
+  filters are one value is what makes this impossible to half-do. Applying
+  `.show` also puts search away, so the jump never lands on a keyboard.
+  Library applies it in `.onChange(of: request, initial: true)` — `initial`
+  because the jump can be what first creates the Library tab — and remembers
+  the request's `id` so it never applies one twice.
 - **`lastBrowsedTab = .library`** — this assigns `selection` directly rather
   than going through `tabSelection`, so closing search afterwards would
   otherwise return to Home.
@@ -1964,11 +2005,34 @@ either way; the harness is what caught it.)
 - **The keyboard's Search key means the same thing on both search screens.**
   Nothing typed: leave (2026-09-07) — `SearchView` calls `leave()`, not
   `cancel()`, since an empty field has nothing to forget, and Library dismisses
-  its field. With a query: only the keyboard goes, because both screens search
-  as-you-type and the results underneath are the reason you're there. The two
+  its field. With a query, Library only drops the keyboard (it filters as you
+  type, and the results underneath are the reason you're there), while Add a
+  Book **runs the search** and drops it — since 2026-11-04 that screen only
+  searches on the key; see the Open Library gotchas. The two
   fields need different plumbing to get there — Library's is a
   `UISearchTextField` whose Search key is dead while empty (see the re-tap
   section) and this one is a plain `TextField`, whose key is live by default.
+  - **The key shows ✓ while the field is empty and 🔍 once you type**
+    (2026-11-04, both screens), because empty it means "I'm done", not
+    "search". The owner asked for `keyboard.chevron.compact.down` on it, which
+    can't be done: iOS draws the keyboard, and the key only takes a
+    `UIReturnKeyType`. All twelve were recorded on iOS 27: 🔍 Search, Google,
+    Yahoo; ✓ Done; → Go, Join, Route; ↑ Send; grey ↵ Default; grey › Next,
+    Continue; 📞 Emergency call. A keyboard toolbar could carry the real symbol;
+    he chose the ✓.
+  - **Changing the type needs `reloadInputViews()` on a keyboard that's already
+    up**, and the two fields get there differently. `SearchView`: a live
+    `.submitLabel(isEmpty ? .done : .search)` sets the type (it sets the initial
+    key correctly) but never redraws, so an `onChange` of emptiness sends
+    `reloadInputViews` to the first responder via `UIApplication.sendAction`.
+    Library: **`.submitLabel` doesn't reach a `.searchable` field at all** (the
+    key stayed 🔍), so `SearchReturnKey` sets the `UISearchTextField`'s type on
+    begin-editing and text-change notifications. **Something resets that field's
+    type to Search between keystrokes** — logged: set to Done on focus, read
+    back as Search on the first letter, on the field and its `UISearchBar` alike
+    — so it tracks what it last *drew* rather than trusting the field.
+    Verified in an iOS 27.0 simulator on both screens: ✓ empty, 🔍 after a
+    letter, ✓ after deleting it, and ✓ still leaves search.
 - **`SearchView` is tab content, not a presentation.** So
   `@Environment(\.dismiss)` is inert inside it; Cancel and a finished add both
   call an explicit `onClose`, which restores the previously selected tab.
@@ -1978,6 +2042,35 @@ either way; the harness is what caught it.)
   presented as a cover. (A `ZStack` sibling with `.transition(.opacity)` does
   work if a custom transition is ever needed again, but it costs the native
   tab-bar integration that `role: .search` gives for free.)
+- **Library's search state lives in Library — nothing about it may live in
+  `RootView`** (2026-11-04). The filter (query included) and `LibrarySearch`
+  (including `isPresented`) used to be `RootView` `@State` bound down. Tapping
+  the search field's ✕ makes UIKit cancel first and SwiftUI write back after —
+  `isPresented` false, and the query emptied if you'd typed — and those writes
+  re-rendered `RootView` and its `TabView` **in the middle of the navigation
+  bar's dismiss animation**. The large title came down *below* the search field
+  and snapped back above it. Bisected in an iOS 27.0 simulator with a probe that
+  drove the `UISearchController` the way a tap does (a SwiftUI-side
+  `isPresented = false` never showed it, which is why it needs the UIKit path to
+  reproduce): plain `.searchable` was clean, adding `isPresented:` bound to
+  `RootView` broke it, the *same* binding to Library's own `@State` was clean,
+  and a typed query on its own broke it again. Making the `showAuthor`
+  environment closure always-equal did **not** help, so it isn't environment
+  churn. The fix is `LibraryRequest`: `RootView` sends Library a request with an
+  id; nothing comes back. **Don't hoist any of Library's search state back up**,
+  and expect the same of any other screen with a `.searchable`.
+  - **The title stays put while searching** (`.searchPresentationToolbarBehavior
+    (.avoidHidingContent)`, the owner's pick). With the bar hidden, iOS 27 snaps
+    the large title 16 pt left in one frame and fades it, even on a bare
+    `.searchable`, and a `ToolbarItem(placement: .largeTitle)` title just
+    vanishes in one frame instead. The title can't ride up with the system
+    search bar on 27, so the bar stays.
+  - **Still there, and not ours:** opening search while the field is tucked
+    under the title (a Library re-tap after scrolling down, or on a fresh
+    launch) makes the title jump up toward the Edit row and slide back for about
+    0.15 s as the field is revealed. Seen with and without this fix.
+    `.navigationBarDrawer(displayMode: .always)` would avoid it by never hiding
+    the field, at the cost of the field staying in the bar as you scroll.
 - **`Color(.secondarySystemGroupedBackground)` is invisible on these screens.**
   Home and BookDetails sit on the plain system background, where the *grouped*
   colour is also white, so cards vanish. Use `.secondarySystemBackground`.

@@ -70,15 +70,15 @@ struct RootView: View {
     @State private var homePath: [UUID] = []
     @State private var libraryPath: [UUID] = []
 
-    /// Library's chips and search text, owned up here so Home's "See N more"
-    /// can light a chip on a screen it doesn't own — see `showEverything`.
-    @State private var libraryFilter = LibraryFilter()
-
-    /// Whether Library's search field is focused, and what's selected in it.
-    /// Up here because the gesture that raises it — a second tap on the Library
-    /// tab — is only observable in `tabSelection`, which Library can't see.
-    /// Library writes back through the binding when search is cancelled.
-    @State private var librarySearch = LibrarySearch()
+    /// What Library should do next to its own filter and search field: Home's
+    /// "See N more", an author link, or the Library re-tap, which are the
+    /// three things that start here and land there.
+    ///
+    /// **A request, not Library's state.** Library's filter and search used to
+    /// live up here as bindings, and every write the search field made, ✕
+    /// above all, re-rendered this view mid-animation and made the large title
+    /// jump. See `LibraryRequest`. Nothing on Library writes back to this view.
+    @State private var libraryRequest: LibraryRequest?
 
     enum TabItem: Hashable { case home, library, search }
 
@@ -89,8 +89,7 @@ struct RootView: View {
             }
 
             Tab("Library", systemImage: "books.vertical.fill", value: TabItem.library) {
-                LibraryView(path: $libraryPath, filter: $libraryFilter,
-                            search: $librarySearch)
+                LibraryView(path: $libraryPath, request: libraryRequest)
             }
 
             // Titled for what it does rather than for the role it wears. The
@@ -133,17 +132,16 @@ struct RootView: View {
     /// - **every other filter**, which Library keeps between visits — a
     ///   leftover search or year chip would silently filter the shelf down.
     ///   `LibraryFilter.showing(_:)` is a whole new value for exactly this
-    ///   reason: it can't forget one the way three assignments could.
+    ///   reason: it can't forget one the way three assignments could. It goes
+    ///   down as a `.show` request, which also puts search away: a jump that
+    ///   inherited a focused field would land with the keyboard over the list
+    ///   it was asked to show.
     /// - **`lastBrowsedTab`**, because this assigns `selection` directly rather
     ///   than going through `tabSelection`, so closing search afterwards would
     ///   otherwise return to Home.
     private func showEverything(_ shelf: Shelf) {
         libraryPath = []
-        libraryFilter = .showing(shelf)
-        // Fourth thing to clear, since the Library re-tap arrived: a jump that
-        // inherited a focused field would land with the keyboard over the list
-        // it was asked to show.
-        librarySearch.dismiss()
+        libraryRequest = LibraryRequest(.show(.showing(shelf)))
         lastBrowsedTab = .library
         selection = .library
     }
@@ -161,10 +159,10 @@ struct RootView: View {
     /// back there should land where you left it.
     private func showAuthor(_ name: String) {
         libraryPath = []
-        libraryFilter = .searching(author: name)
-        // Emphatically dismissed here: the whole design of this jump is the
-        // name *in* the field with the books visible behind it, not a keyboard.
-        librarySearch.dismiss()
+        // `.show` puts search away, which matters most here: the whole design
+        // of this jump is the name *in* the field with the books visible
+        // behind it, not a keyboard.
+        libraryRequest = LibraryRequest(.show(.searching(author: name)))
         lastBrowsedTab = .library
         selection = .library
     }
@@ -253,7 +251,7 @@ struct RootView: View {
                         // the moment its field takes focus, not here: focusing
                         // resets the selection, so a range set before the field
                         // has focus is thrown away.
-                        librarySearch.focus()
+                        libraryRequest = LibraryRequest(.focusSearch)
                     } else {
                         libraryPath = []
                     }

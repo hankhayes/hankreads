@@ -16,24 +16,31 @@ struct LibraryView: View {
 
     @Environment(LibraryStore.self) private var store
 
+    /// What `RootView` wants done to the filter or the search field: a jump in
+    /// from Home or an author link, or the Library re-tap. Applied in
+    /// `apply(_:)`; never written back. See `LibraryRequest` for why this
+    /// screen's search state can't live up there.
+    let request: LibraryRequest?
+
     /// Shelf, year and search text in one value — see `LibraryFilter`, which is
     /// in `Shared/` along with the query it drives so the filtering can be
     /// exercised without a simulator.
     ///
-    /// Bound from `RootView` rather than owned here because Home's "See N more"
-    /// arrives from outside and has to *replace* the whole thing: a leftover
-    /// year or search would filter the shelf you just asked for.
-    @Binding var filter: LibraryFilter
+    /// **Owned here** (2026-11-04). It used to be bound from `RootView` so Home's
+    /// "See N more" could replace it, and that still happens, but as a
+    /// `LibraryRequest`: the search field writes the query, and a write that
+    /// travels up to `RootView` mid-animation is what made the title jump.
+    @State private var filter = LibraryFilter()
 
-    /// Whether the search field is focused and what's selected in it, which
-    /// **`RootView` sets from outside**: re-tapping the Library tab while
-    /// already on Library is how you get to library search, so the trigger
-    /// doesn't live on this screen.
-    ///
-    /// Two-way — the system writes back when search is cancelled, and the field
-    /// itself owns the selection once you're typing — so this can't be a plain
-    /// closure.
-    @Binding var search: LibrarySearch
+    /// Whether the search field is presented and what's selected in it. Owned
+    /// here for the same reason as `filter`; the re-tap that focuses it arrives
+    /// as a request.
+    @State private var search = LibrarySearch()
+
+    /// The last request applied, so a re-render handing in the same one again
+    /// (equal, but `onChange(initial:)` on a re-created view would still see
+    /// it) doesn't land twice.
+    @State private var appliedRequest: UUID?
 
     /// Standard rows or compact ones. Persisted, so the choice survives a
     /// relaunch — it's a preference about how you read a list, not a mode you
@@ -74,6 +81,29 @@ struct LibraryView: View {
 
     private var isEditing: Bool { editMode.isEditing }
 
+    /// While search is open the chips are the section header, which a plain
+    /// list pins, so they stay under the field as the results scroll. The
+    /// rest of the time they're the first row and scroll away with the title.
+    private var chipsPinned: Bool { search.isPresented }
+
+    /// Carries out what `RootView` asked for, once.
+    ///
+    /// `.show` replaces the whole filter rather than assigning a field, which
+    /// is the "can't half-do it" property `LibraryFilter.showing(_:)` exists
+    /// for, and puts search away so the jump lands on a list rather than a
+    /// keyboard. `.focusSearch` is the re-tap.
+    private func apply(_ request: LibraryRequest?) {
+        guard let request, request.id != appliedRequest else { return }
+        appliedRequest = request.id
+        switch request.kind {
+        case .show(let newFilter):
+            filter = newFilter
+            search.dismiss()
+        case .focusSearch:
+            search.focus()
+        }
+    }
+
     /// In or out of selection mode.
     ///
     /// **Leaving empties the selection**, deliberately: ticks that survive a
@@ -106,54 +136,72 @@ struct LibraryView: View {
                     .frame(maxWidth: .infinity, minHeight: 380)
                     .listRowSeparator(.hidden)
                 } else {
-                    // An ordinary first row, not a section header: headers pin
-                    // in a `.plain` list, and these are meant to scroll away
-                    // with the large title.
-                    filterBar
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        // Not a book, so not selectable — and marking it says
-                        // so to the list rather than leaving it to guess,
-                        // which is also what keeps its chips tappable while
-                        // the rows around it are being ticked.
-                        .selectionDisabled()
-
-                    // **Always a row, never inserted.** Adding a row and
-                    // entering edit mode are two different mechanisms — a data
-                    // -source batch update and the list's editing transition —
-                    // and the list runs them one after the other, so the band
-                    // slid in smoothly and the checkboxes snapped in behind it.
-                    // A row that's always there only changes *height*, which is
-                    // part of the same pass as the checkboxes, so the two move
-                    // together. Zero height is genuinely zero here because this
-                    // list already lifts `defaultMinListRowHeight` to 0.
-                    selectionBar
-                        .frame(height: isEditing ? nil : 0)
-                        .opacity(isEditing ? 1 : 0)
-                        .clipped()
-                        .accessibilityHidden(!isEditing)
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        .selectionDisabled()
-
-                    if books.isEmpty {
-                        emptyResult
-                            .frame(maxWidth: .infinity, minHeight: 280)
-                            .listRowSeparator(.hidden)
-                    } else {
-                        ForEach(books) { book in
-                            NavigationLink(value: book.id) {
-                                LibraryRow(
-                                book: book,
-                                shelf: store.snapshot.shelf(for: book),
-                                style: rowStyle
-                            )
-                            }
-                            .bookContextMenu(bookID: book.id)
+                    Section {
+                        // An ordinary first row, not a section header: headers pin
+                        // in a `.plain` list, and these are meant to scroll away
+                        // with the large title. **Except while searching**, when
+                        // they move into the header below and pin under the field.
+                        if !chipsPinned {
+                            filterBar
+                                .listRowInsets(EdgeInsets())
+                                .listRowSeparator(.hidden)
+                                // Not a book, so not selectable — and marking it
+                                // says so to the list rather than leaving it to
+                                // guess, which is also what keeps its chips
+                                // tappable while the rows around it are being
+                                // ticked.
+                                .selectionDisabled()
                         }
 
-                        countFooter
+                        // **Always a row, never inserted.** Adding a row and
+                        // entering edit mode are two different mechanisms — a data
+                        // -source batch update and the list's editing transition —
+                        // and the list runs them one after the other, so the band
+                        // slid in smoothly and the checkboxes snapped in behind it.
+                        // A row that's always there only changes *height*, which is
+                        // part of the same pass as the checkboxes, so the two move
+                        // together. Zero height is genuinely zero here because this
+                        // list already lifts `defaultMinListRowHeight` to 0.
+                        selectionBar
+                            .frame(height: isEditing ? nil : 0)
+                            .opacity(isEditing ? 1 : 0)
+                            .clipped()
+                            .accessibilityHidden(!isEditing)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
                             .selectionDisabled()
+
+                        if books.isEmpty {
+                            emptyResult
+                                .frame(maxWidth: .infinity, minHeight: 280)
+                                .listRowSeparator(.hidden)
+                        } else {
+                            ForEach(books) { book in
+                                NavigationLink(value: book.id) {
+                                    LibraryRow(
+                                    book: book,
+                                    shelf: store.snapshot.shelf(for: book),
+                                    style: rowStyle
+                                )
+                                }
+                                .bookContextMenu(bookID: book.id)
+                            }
+
+                            countFooter
+                                .selectionDisabled()
+                        }
+                    } header: {
+                        // **While searching, the chips pin under the field**
+                        // (2026-11-04, the owner's ask): a plain list pins its
+                        // section header, so the results scroll beneath them.
+                        // Swapping row for header happens at the moment search
+                        // opens or closes, when the two sit in the same place,
+                        // so nothing visibly moves. Empty otherwise, and an
+                        // empty header takes no room.
+                        if chipsPinned {
+                            filterBar
+                                .listRowInsets(EdgeInsets())
+                        }
                     }
                 }
             }
@@ -177,6 +225,10 @@ struct LibraryView: View {
                 guard isEditing else { return }
                 selection.formIntersection(Set(books.map(\.id)))
             }
+            // `initial` because a jump can be the thing that first shows this
+            // tab: See N more on a fresh launch creates the view with the
+            // request already set.
+            .onChange(of: request, initial: true) { _, new in apply(new) }
             .navigationTitle("Library")
             // Matches Home: standard large title that collapses on scroll. See
             // HomeView for why it comes from `.navigationTitle` rather than a
@@ -194,6 +246,15 @@ struct LibraryView: View {
             // leaves this `false` and is unaffected.
             .searchable(text: $filter.query, isPresented: $search.isPresented,
                         prompt: "Title or author")
+            // **The title stays put while searching** (2026-11-04, the owner's
+            // pick). By default search hides the navigation bar, and on iOS 27
+            // the large title doesn't ride up with it: it snaps 16 pt left in a
+            // single frame and fades. That happens with a bare `.searchable` and
+            // nothing else, so it's the system's, not ours. A toolbar
+            // `.largeTitle` item was tried too and just vanishes in one frame.
+            // Keeping the bar means nothing moves: the field stays under the
+            // title and the keyboard rises.
+            .searchPresentationToolbarBehavior(.avoidHidingContent)
             // What highlights the old query on the way in. Native since iOS 26
             // — the alternative was watching `UITextField.textDidBeginEditing`
             // and reaching for the `UISearchTextField` behind the modifier.
@@ -215,8 +276,9 @@ struct LibraryView: View {
             }
             // Without this the Search key is dead on an empty field, so the one
             // case that needs it most — nothing typed, keyboard in the way —
-            // can't dismiss. See the modifier.
-            .searchReturnKeyAlwaysEnabled()
+            // can't dismiss. It also shows ✓ instead of 🔍 while the field is
+            // empty, since that's what the key does then. See the modifier.
+            .searchReturnKey()
             // The re-tap lands here. Both are set: `isPresented` for a field
             // that isn't active yet, focus for one that is — with text in it,
             // search is usually still presented and only the keyboard is gone,
