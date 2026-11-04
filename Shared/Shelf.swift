@@ -263,7 +263,7 @@ extension LibrarySnapshot {
     }
 
     /// True if this book has any session at all — drives the third state of
-    /// the BookDetails button ("Start reading again").
+    /// the BookDetails button ("Read again").
     func hasHistory(_ bookID: UUID) -> Bool {
         sessions.contains { $0.bookID == bookID }
     }

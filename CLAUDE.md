@@ -195,9 +195,13 @@ The menu that falls out of the two:
 Currently Reading      → "I'm finished"          + [Mark as "Did not finish",
                                                     Move back to "Want to read"]
 queued, never opened   → "Start reading"         + [Already read]
-queued, has history    → "Start reading again"   + [Remove from "Want to read"]
-Finished / DNF, unqueued → "Start reading again" + [Mark as "Want to read"]
+queued, has history    → "Read again"            + [Remove from "Want to read"]
+Finished / DNF, unqueued → "Read again"          + [Mark as "Want to read"]
 ```
+
+"Read again" was "Start reading again" until 2026-11-04 (the owner's call;
+"Re-read" was tried in between and taken back). It's
+`BookActionOption.readAgain`, so the long-press menus changed with it.
 
 **Menu labels are sentence case throughout, inside the quotes too.** A label
 naming a shelf writes it "Want to read", not "Want to Read" as `Shelf.title`

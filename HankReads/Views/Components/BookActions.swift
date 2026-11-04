@@ -73,10 +73,10 @@ enum BookActionOption: Hashable, CaseIterable {
         switch self {
         case .startReading:  "Start reading"
         case .finished:      "I'm finished"
-        // "Start reading again", not "Read again": it starts a session, the
-        // same as `.startReading` does, and shares its wording so the pair
-        // reads as one action with and without history behind it.
-        case .readAgain:     "Start reading again"
+        // "Read again" (2026-11-04, the owner's wording; "Re-read" was tried
+        // first and taken back). It was "Start reading again", which mirrored
+        // `.startReading` but was the longest label in the split button.
+        case .readAgain:     "Read again"
         // Only ever offered on a book with a finished or abandoned session
         // behind it — see `alternates` — so it can name the shelf outright
         // without ever reading as "you want to read this", which is the wrong
