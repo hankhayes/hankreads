@@ -14,8 +14,9 @@ struct EditionPickerView: View {
     /// What differs is only the header, the button at the bottom, and what
     /// happens when it's pressed.
     enum Purpose {
-        /// From search: this work isn't on the shelf yet.
-        case add(OpenLibraryClient.WorkResult)
+        /// From search: this work isn't on the shelf yet. `scanned` is the
+        /// edition an ISBN named (scanned or typed), which opens first and selected.
+        case add(OpenLibraryClient.WorkResult, scanned: OpenLibraryClient.Edition? = nil)
         /// From a book's ⋯ menu: swap the edition on a book already on it.
         case change(Book)
     }
@@ -65,21 +66,21 @@ struct EditionPickerView: View {
     /// option in that case, and `load` reports it if we get here anyway.
     private var workKey: String? {
         switch purpose {
-        case .add(let work):  work.key
+        case .add(let work, _):  work.key
         case .change(let book): book.workKey
         }
     }
 
     private var titleLine: String {
         switch purpose {
-        case .add(let work):    work.displayTitle
+        case .add(let work, _): work.displayTitle
         case .change(let book): book.title
         }
     }
 
     private var authorLine: String {
         switch purpose {
-        case .add(let work):    work.authorLine
+        case .add(let work, _): work.authorLine
         case .change(let book): book.authorLine
         }
     }
@@ -87,6 +88,11 @@ struct EditionPickerView: View {
     private var isChangingCover: Bool {
         if case .change = purpose { return true }
         return false
+    }
+
+    private var scannedEdition: OpenLibraryClient.Edition? {
+        if case .add(_, let scanned) = purpose { return scanned }
+        return nil
     }
 
     /// The edition this book is already on, if it's turned up in the wall yet.
@@ -112,7 +118,18 @@ struct EditionPickerView: View {
     /// - `showingEveryLanguage` exists because the filter can also be wrong in
     ///   the other direction: the edition you own may simply have no language
     ///   recorded under a preference that isn't English.
+    ///
+    /// **A scanned edition always leads, whatever the filters say.** It's the
+    /// book in your hand, so its language, a missing cover or a print-on-demand
+    /// publisher is no reason to hide it. It's placed here rather than merged
+    /// into `editions`, where the fan-out's arrangement would move a coverless
+    /// one down the wall.
     private var visibleEditions: [OpenLibraryClient.Edition] {
+        guard let scannedEdition else { return filteredEditions }
+        return [scannedEdition] + filteredEditions.filter { $0.key != scannedEdition.key }
+    }
+
+    private var filteredEditions: [OpenLibraryClient.Edition] {
         if showingEveryLanguage { return editions }
         let matching = editions.filter { language.includes($0.language) }
         return matching.isEmpty ? editions : matching
@@ -121,7 +138,9 @@ struct EditionPickerView: View {
     /// How many covers the filter is keeping off screen. Zero means there's
     /// nothing to offer to unhide, so the button doesn't appear.
     private var hiddenCount: Int {
-        editions.count - editions.filter { language.includes($0.language) }.count
+        editions.filter {
+            !language.includes($0.language) && $0.key != scannedEdition?.key
+        }.count
     }
 
     /// Set when the selected edition is already on the shelf — the case where
@@ -363,6 +382,9 @@ struct EditionPickerView: View {
     /// a good cover wall.
     private func load() async {
         isLoading = true
+        // Before the request, so a wall that fails to load still adds the
+        // edition you scanned.
+        selection = scannedEdition
 
         guard let workKey else {
             // Only reachable if the ⋯ menu offered this for a book with no work
@@ -389,6 +411,7 @@ struct EditionPickerView: View {
             // wall opens showing you where you are. Adding, or if that edition
             // hasn't turned up yet: the first entry, which sorts as the
             // best-looking edition in your language that has a cover.
+            // A scanned edition leads the wall, so it's the first entry too.
             selection = currentEdition ?? visibleEditions.first
         } catch {
             loadError = error.localizedDescription
@@ -456,7 +479,7 @@ struct EditionPickerView: View {
     }
 
     private func add() {
-        guard case .add(let work) = purpose else { return }
+        guard case .add(let work, _) = purpose else { return }
         let book = OpenLibraryClient.makeBook(
             work: work,
             edition: selection,

@@ -16,6 +16,11 @@ struct HankReadsApp: App {
     /// resolved bookmark for the whole app.
     @State private var backup = LibraryBackup()
 
+    /// The website's reading list, published from Settings on request. Held
+    /// here so a publish still in flight when Settings closes reports back to
+    /// the same object next time it opens.
+    @State private var website = WebsitePublisher()
+
     /// Keeps the watch app's list current. Held for the app's lifetime because
     /// it's the WatchConnectivity session's delegate.
     @State private var watch = WatchSync()
@@ -48,6 +53,7 @@ struct HankReadsApp: App {
                 .environment(store)
                 .environment(vault)
                 .environment(backup)
+                .environment(website)
                 // Driven through the window rather than `.preferredColorScheme`
                 // — see `Appearance.apply`. One place, and sheets come with it.
                 //

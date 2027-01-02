@@ -11,6 +11,19 @@ struct OpenLibraryClient: Sendable {
 
     private static let base = URL(string: "https://openlibrary.org")!
 
+    /// Ask only for what we render. The unfiltered response is enormous.
+    private static let workFields = [
+        "key", "title", "author_name", "first_publish_year",
+        "cover_i", "edition_count", "number_of_pages_median",
+    ]
+
+    /// `editions` has to be listed *as well as* its sub-fields — asking for
+    /// `editions.title` alone returns no `editions` object at all, and
+    /// `editions.*` isn't a thing. Verified against the live API.
+    private static let editionFields = [
+        "editions", "editions.title", "editions.cover_i", "editions.language",
+    ]
+
     // MARK: - Search
 
     /// Searches works (not editions) — one row per book, the way a person
@@ -31,11 +44,7 @@ struct OpenLibraryClient: Sendable {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
-        // Ask only for what we render. The unfiltered response is enormous.
-        var fields = [
-            "key", "title", "author_name", "first_publish_year",
-            "cover_i", "edition_count", "number_of_pages_median",
-        ]
+        var fields = Self.workFields
         var components = URLComponents(
             url: Self.base.appending(path: "search.json"),
             resolvingAgainstBaseURL: false
@@ -47,17 +56,64 @@ struct OpenLibraryClient: Sendable {
 
         if let code = language.code {
             items.append(.init(name: "language", value: code))
-            // `editions` has to be listed *as well as* its sub-fields — asking
-            // for `editions.title` alone returns no `editions` object at all,
-            // and `editions.*` isn't a thing. Verified against the live API.
-            fields += [
-                "editions", "editions.title", "editions.cover_i", "editions.language",
-            ]
+            fields += Self.editionFields
         }
 
         items.append(.init(name: "fields", value: fields.joined(separator: ",")))
         components.queryItems = items
 
+        let response: SearchResponse = try await get(components.url!)
+        return response.docs.filter { !$0.displayTitle.isEmpty }
+    }
+
+    // MARK: - ISBN lookup
+
+    /// The book a scanned or typed ISBN belongs to, or nil if Open Library has none.
+    ///
+    /// **Two requests, because neither answer is enough alone.** `/isbn/` is the
+    /// full edition record (publisher, pages, cover) but often has no author;
+    /// search has the work and its authors but only a sliver of the edition.
+    /// They're joined on the work key rather than by taking search's first hit,
+    /// since one ISBN can be filed under several works (Atomic Habits is under
+    /// two).
+    ///
+    /// Takes no language: the ISBN already says which edition you have.
+    func lookUp(isbn: String) async throws -> EditionChoice? {
+        async let recordTask = editionRecord(isbn: isbn)
+        async let hitsTask = works(matching: "isbn:\(isbn)")
+        let (record, hits) = try await (recordTask, hitsTask)
+
+        var work = hits.first { $0.key == record?.workKey }
+        // The two can disagree outright; the edition record is the one that
+        // names the book, so ask search for *its* work.
+        if work == nil, let key = record?.workKey {
+            work = try await works(matching: "key:\(key)").first
+        }
+        guard let work = work ?? hits.first else { return nil }
+        return EditionChoice(work: work, scanned: record.map(Edition.init(entry:)))
+    }
+
+    /// Nil for a 404, which is an unknown ISBN and not a failure.
+    private func editionRecord(isbn: String) async throws -> EditionEntry? {
+        do {
+            return try await get(Self.base.appending(path: "isbn/\(isbn).json"))
+        } catch OpenLibraryError.httpStatus(404) {
+            return nil
+        }
+    }
+
+    /// An exact fielded search. Always asks for `editions`, whose first hit is
+    /// then the edition that matched, so a translated book comes back under the
+    /// title on its cover instead of the work's original one.
+    private func works(matching query: String) async throws -> [WorkResult] {
+        var components = URLComponents(
+            url: Self.base.appending(path: "search.json"),
+            resolvingAgainstBaseURL: false
+        )!
+        components.queryItems = [
+            .init(name: "q", value: query),
+            .init(name: "fields", value: (Self.workFields + Self.editionFields).joined(separator: ",")),
+        ]
         let response: SearchResponse = try await get(components.url!)
         return response.docs.filter { !$0.displayTitle.isEmpty }
     }
@@ -310,6 +366,13 @@ enum OpenLibraryError: Error, LocalizedError {
 // MARK: - Search results
 
 extension OpenLibraryClient {
+    /// What the edition picker opens on: a work, and the exact edition if an
+    /// ISBN, scanned or typed, told us which one.
+    struct EditionChoice: Sendable, Hashable {
+        let work: WorkResult
+        var scanned: Edition?
+    }
+
     /// One work (a book as a concept), before an edition is chosen.
     struct WorkResult: Decodable, Sendable, Identifiable, Hashable {
         var id: String { key }
@@ -539,11 +602,14 @@ extension OpenLibraryClient {
         let covers: [Int?]?
         let physicalFormat: String?
         let languages: [LanguageRef]?
+        /// The work this belongs to. Only the barcode lookup needs it;
+        /// everywhere else the work is what we asked by.
+        let workKey: String?
 
         struct LanguageRef: Decodable, Sendable { let key: String }
 
         private enum CodingKeys: String, CodingKey {
-            case key, title, publishers, covers, languages
+            case key, title, publishers, covers, languages, works
             case publishDate = "publish_date"
             case numberOfPages = "number_of_pages"
             case isbn13 = "isbn_13"
@@ -563,6 +629,8 @@ extension OpenLibraryClient {
             covers = try? c.decode([Int?].self, forKey: .covers)
             physicalFormat = try? c.decode(String.self, forKey: .physicalFormat)
             languages = try? c.decode([LanguageRef].self, forKey: .languages)
+            // The same {"key": …} shape as a language.
+            workKey = (try? c.decode([LanguageRef].self, forKey: .works))?.first?.key
         }
     }
 

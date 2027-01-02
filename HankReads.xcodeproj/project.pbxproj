@@ -10,6 +10,7 @@
 		06DCCF053048225FCF844616 /* LibraryFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24660F308C3222656F139520 /* LibraryFilter.swift */; };
 		0C66662E8EA5E97557E24E15 /* Appearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3E8F04B4FEC686852CCE6F9 /* Appearance.swift */; };
 		0EB69175CDC6EEFE79BC0CD2 /* RestoreBackupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76AE73F840209A20A543DEAA /* RestoreBackupView.swift */; };
+		1B8C3483DBCB1BFBC9537F05 /* WebsiteSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 284D96F2F21954FE82208DAC /* WebsiteSetupView.swift */; };
 		1DB94A73840F3BA18C644DB1 /* BookActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08C0FED03E35C53C9AC249DF /* BookActions.swift */; };
 		1DFCA98EE5429ADD93166CBC /* Shelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = C67E34184B3DC306ACD97C3C /* Shelf.swift */; };
 		21F91D0F4950BBDFE0428393 /* WatchList.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFF8B3E90D220C73120E782B /* WatchList.swift */; };
@@ -17,8 +18,10 @@
 		23A4C45418B2A79DB9F17C15 /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 360831C0482DAB8171D694B5 /* LibraryStore.swift */; };
 		2B07BFDC15A2E11250C90CEC /* ObsidianVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78168E5FBDBCA6199228F199 /* ObsidianVault.swift */; };
 		2C098215CFCA61F6AED88F3A /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 112571E79B6DE981CDEEACA5 /* RootView.swift */; };
+		31C63F0AF5594C0C0C63E9DE /* WebsitePublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE95E095F49902328C61975A /* WebsitePublisher.swift */; };
 		355082085357F8F0B1B8585D /* CachedAsyncImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08CB4A92914EDF2927E2F5D5 /* CachedAsyncImage.swift */; };
 		3AA47EB56D9529D652A66FBA /* ObsidianIntroView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4975C082318CB79936C668FA /* ObsidianIntroView.swift */; };
+		3B682F6F3860840A26E67C92 /* BarcodeScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B4835BB2898384E4E72F908 /* BarcodeScannerView.swift */; };
 		3D2E43C24862D1C15202B1E5 /* LocalCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5AA79F70DB92AC14F1CCCC0 /* LocalCache.swift */; };
 		4018E935DAA72DD3F1EF20A6 /* StarRating.swift in Sources */ = {isa = PBXBuildFile; fileRef = C09F1D3D20AD78482F2F8817 /* StarRating.swift */; };
 		4CD00D9B9D387BCE2D0527B8 /* HankReadsApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 599E6EE9E689C5FABBF38BF4 /* HankReadsApp.swift */; };
@@ -27,11 +30,14 @@
 		593F9BF74D83F439C4FF75EE /* BookActionButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739F802113EF07ECA10D8BC8 /* BookActionButton.swift */; };
 		5B05D513A0479FA6E314D8CD /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98CDAEBB9E36C51801F80D5E /* SettingsView.swift */; };
 		63B389D6CC7E9AE3C75DC1E4 /* AuthorLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02ED84244A797C2A5BDB45F5 /* AuthorLink.swift */; };
+		657195B10B98BF6BF6F48ADB /* ISBN.swift in Sources */ = {isa = PBXBuildFile; fileRef = 473EAB0C385C7F21030DC7C0 /* ISBN.swift */; };
 		6A1F7C278154ED9C7E08E529 /* TitleCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 890536356A5CC69160A83B1C /* TitleCase.swift */; };
 		6DCF2995C57D3CC0A11AC30A /* SessionSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 934323C1A0C33724A7CBF75A /* SessionSheets.swift */; };
 		738F1F243247594C318DF38D /* HankReadsWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB083B446CF7A9FD373EC9C8 /* HankReadsWatchApp.swift */; };
+		787BF7F926DDE84D74BABF33 /* ReadingFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7E2C3A5BFADC23F391E13DF /* ReadingFeed.swift */; };
 		7BE2B95941631ECE53F41C94 /* WatchListReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = C637D2982232B2477EAB623E /* WatchListReceiver.swift */; };
 		7F0A358DD40CB641348771CD /* EditHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD90FD9ECAB193E1DC46B495 /* EditHomeView.swift */; };
+		81229911DDE9979A2FA30B6E /* ISBN.swift in Sources */ = {isa = PBXBuildFile; fileRef = 473EAB0C385C7F21030DC7C0 /* ISBN.swift */; };
 		881958EA18053EC98159A971 /* BookContextMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFB16315B5182155808AC9DD /* BookContextMenu.swift */; };
 		889559C7B268012151CE4C08 /* EditionPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED649E1625F4EF0BE3A0B796 /* EditionPickerView.swift */; };
 		8A5AFBEC5C1DE171A680CDCA /* ExpandableText.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4E85C991AB660EE1C3BC75 /* ExpandableText.swift */; };
@@ -48,6 +54,7 @@
 		BC144E1B46E7FC5E455C4E7B /* LibraryFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24660F308C3222656F139520 /* LibraryFilter.swift */; };
 		BE8B1C638FA5F795D42C3D55 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD11DEF8FCC3FBF950B522D6 /* SearchView.swift */; };
 		C49A702BFBB7E105687B0200 /* LibraryBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9279904EC4DA3435000C099 /* LibraryBackup.swift */; };
+		C6C4BE3B5BA7CCFAAD406C1E /* ReadingFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7E2C3A5BFADC23F391E13DF /* ReadingFeed.swift */; };
 		C8A30DFFCC69039089F360B2 /* OpenLibraryClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7BA67891FB8FCEAE257123E /* OpenLibraryClient.swift */; };
 		CA728E3304BF831A435D2455 /* HankReadsWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 42514B1A6AD6252BF8B01991 /* HankReadsWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		CEAEB8864C6FBD02377E4891 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA70D5F20B1E1FF2924778DD /* HomeView.swift */; };
@@ -98,11 +105,14 @@
 		183D4F2D65AF5952E069485F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		24660F308C3222656F139520 /* LibraryFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryFilter.swift; sourceTree = "<group>"; };
 		275ADDB3FEE94B112BA3A8B2 /* Book.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Book.swift; sourceTree = "<group>"; };
+		284D96F2F21954FE82208DAC /* WebsiteSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebsiteSetupView.swift; sourceTree = "<group>"; };
 		344EBDD747A0831D8CA181E6 /* ReadingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingSession.swift; sourceTree = "<group>"; };
 		360831C0482DAB8171D694B5 /* LibraryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryStore.swift; sourceTree = "<group>"; };
 		42514B1A6AD6252BF8B01991 /* HankReadsWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HankReadsWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		4381BDB8DFC81AD56AC392E1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		473EAB0C385C7F21030DC7C0 /* ISBN.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISBN.swift; sourceTree = "<group>"; };
 		4975C082318CB79936C668FA /* ObsidianIntroView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObsidianIntroView.swift; sourceTree = "<group>"; };
+		4B4835BB2898384E4E72F908 /* BarcodeScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BarcodeScannerView.swift; sourceTree = "<group>"; };
 		599E6EE9E689C5FABBF38BF4 /* HankReadsApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HankReadsApp.swift; sourceTree = "<group>"; };
 		61D7BAE3C56AF03125265BA1 /* StatusHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusHUD.swift; sourceTree = "<group>"; };
 		6590B9DD214B0071CDEFA915 /* SearchLanguage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchLanguage.swift; sourceTree = "<group>"; };
@@ -121,6 +131,7 @@
 		A1E42B2BAB34CFBC9B229575 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A3E8F04B4FEC686852CCE6F9 /* Appearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Appearance.swift; sourceTree = "<group>"; };
 		AB083B446CF7A9FD373EC9C8 /* HankReadsWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HankReadsWatchApp.swift; sourceTree = "<group>"; };
+		AE95E095F49902328C61975A /* WebsitePublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebsitePublisher.swift; sourceTree = "<group>"; };
 		B82A58E97077C984FF740642 /* MarkdownBlock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlock.swift; sourceTree = "<group>"; };
 		B9279904EC4DA3435000C099 /* LibraryBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryBackup.swift; sourceTree = "<group>"; };
 		BA70D5F20B1E1FF2924778DD /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
@@ -135,7 +146,8 @@
 		D5AA79F70DB92AC14F1CCCC0 /* LocalCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCache.swift; sourceTree = "<group>"; };
 		E3BE123749E3EC312CC852A4 /* LibrarySearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySearch.swift; sourceTree = "<group>"; };
 		E720DBC8D14BD56FF43CD232 /* WatchSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSync.swift; sourceTree = "<group>"; };
-		EC0939F0F7755016858F50CE /* HankReads.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HankReads.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E7E2C3A5BFADC23F391E13DF /* ReadingFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingFeed.swift; sourceTree = "<group>"; };
+		EC0939F0F7755016858F50CE /* HankReads.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HankReads.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		ED649E1625F4EF0BE3A0B796 /* EditionPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditionPickerView.swift; sourceTree = "<group>"; };
 		EFB16315B5182155808AC9DD /* BookContextMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookContextMenu.swift; sourceTree = "<group>"; };
 		F00847D8B315C34CC7FAD1FF /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
@@ -151,8 +163,10 @@
 			children = (
 				02ED84244A797C2A5BDB45F5 /* AuthorLink.swift */,
 				275ADDB3FEE94B112BA3A8B2 /* Book.swift */,
+				473EAB0C385C7F21030DC7C0 /* ISBN.swift */,
 				24660F308C3222656F139520 /* LibraryFilter.swift */,
 				88A9B75F674CB60447E7866E /* LibrarySnapshot.swift */,
+				E7E2C3A5BFADC23F391E13DF /* ReadingFeed.swift */,
 				344EBDD747A0831D8CA181E6 /* ReadingSession.swift */,
 				C67E34184B3DC306ACD97C3C /* Shelf.swift */,
 				890536356A5CC69160A83B1C /* TitleCase.swift */,
@@ -195,6 +209,7 @@
 		6435A178F00F91DF2AA32061 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				4B4835BB2898384E4E72F908 /* BarcodeScannerView.swift */,
 				C878EDF26A5F7E2C52361289 /* BookDetailsView.swift */,
 				7EE3C33A8088C0FBE0FA0D9A /* BookNoteView.swift */,
 				BD90FD9ECAB193E1DC46B495 /* EditHomeView.swift */,
@@ -207,6 +222,7 @@
 				CD11DEF8FCC3FBF950B522D6 /* SearchView.swift */,
 				934323C1A0C33724A7CBF75A /* SessionSheets.swift */,
 				98CDAEBB9E36C51801F80D5E /* SettingsView.swift */,
+				284D96F2F21954FE82208DAC /* WebsiteSetupView.swift */,
 				40E48BDB9BDAE9CB4111F963 /* Components */,
 			);
 			path = Views;
@@ -254,6 +270,7 @@
 				78168E5FBDBCA6199228F199 /* ObsidianVault.swift */,
 				C7BA67891FB8FCEAE257123E /* OpenLibraryClient.swift */,
 				E720DBC8D14BD56FF43CD232 /* WatchSync.swift */,
+				AE95E095F49902328C61975A /* WebsitePublisher.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -324,7 +341,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1430;
+				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					1F6BA574F0FCE1FA839836F5 = {
 						ProvisioningStyle = Automatic;
@@ -381,8 +398,10 @@
 				9E08B2F11FB25C7DC9A9F8DF /* AuthorLink.swift in Sources */,
 				500FA72C04C169059205E0DF /* Book.swift in Sources */,
 				738F1F243247594C318DF38D /* HankReadsWatchApp.swift in Sources */,
+				657195B10B98BF6BF6F48ADB /* ISBN.swift in Sources */,
 				06DCCF053048225FCF844616 /* LibraryFilter.swift in Sources */,
 				9C2F2AC908DA361158F3E0C1 /* LibrarySnapshot.swift in Sources */,
+				787BF7F926DDE84D74BABF33 /* ReadingFeed.swift in Sources */,
 				DA058FAD59930842E6B12867 /* ReadingSession.swift in Sources */,
 				1DFCA98EE5429ADD93166CBC /* Shelf.swift in Sources */,
 				6A1F7C278154ED9C7E08E529 /* TitleCase.swift in Sources */,
@@ -398,6 +417,7 @@
 			files = (
 				0C66662E8EA5E97557E24E15 /* Appearance.swift in Sources */,
 				63B389D6CC7E9AE3C75DC1E4 /* AuthorLink.swift in Sources */,
+				3B682F6F3860840A26E67C92 /* BarcodeScannerView.swift in Sources */,
 				234C63E787A26B9D9F06C555 /* Book.swift in Sources */,
 				593F9BF74D83F439C4FF75EE /* BookActionButton.swift in Sources */,
 				1DB94A73840F3BA18C644DB1 /* BookActions.swift in Sources */,
@@ -412,6 +432,7 @@
 				4CD00D9B9D387BCE2D0527B8 /* HankReadsApp.swift in Sources */,
 				D39BCFB669608B9EB79FD415 /* HomeLayout.swift in Sources */,
 				CEAEB8864C6FBD02377E4891 /* HomeView.swift in Sources */,
+				81229911DDE9979A2FA30B6E /* ISBN.swift in Sources */,
 				C49A702BFBB7E105687B0200 /* LibraryBackup.swift in Sources */,
 				BC144E1B46E7FC5E455C4E7B /* LibraryFilter.swift in Sources */,
 				F34477E3695A4333821D9B64 /* LibraryRowStyle.swift in Sources */,
@@ -425,6 +446,7 @@
 				3AA47EB56D9529D652A66FBA /* ObsidianIntroView.swift in Sources */,
 				2B07BFDC15A2E11250C90CEC /* ObsidianVault.swift in Sources */,
 				C8A30DFFCC69039089F360B2 /* OpenLibraryClient.swift in Sources */,
+				C6C4BE3B5BA7CCFAAD406C1E /* ReadingFeed.swift in Sources */,
 				EB5F035BBFD56D73AFA073C2 /* ReadingSession.swift in Sources */,
 				0EB69175CDC6EEFE79BC0CD2 /* RestoreBackupView.swift in Sources */,
 				2C098215CFCA61F6AED88F3A /* RootView.swift in Sources */,
@@ -439,6 +461,8 @@
 				9D50A8101502DC694615216B /* TitleCase.swift in Sources */,
 				A64B094014BA56923D80F5F5 /* WatchList.swift in Sources */,
 				D81F01558B19BEE24F0C7FF6 /* WatchSync.swift in Sources */,
+				31C63F0AF5594C0C0C63E9DE /* WebsitePublisher.swift in Sources */,
+				1B8C3483DBCB1BFBC9537F05 /* WebsiteSetupView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -459,6 +483,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 9NA6KM924Z;
 				INFOPLIST_FILE = HankReads/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -477,6 +502,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 9NA6KM924Z;
 				INFOPLIST_FILE = HankReads/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -494,6 +520,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 9NA6KM924Z;
 				INFOPLIST_FILE = HankReadsWatch/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.hank.HankReads.watchkitapp;
 				PRODUCT_NAME = HankReadsWatch;
@@ -508,6 +535,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 9NA6KM924Z;
 				INFOPLIST_FILE = HankReadsWatch/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.hank.HankReads.watchkitapp;
 				PRODUCT_NAME = HankReadsWatch;

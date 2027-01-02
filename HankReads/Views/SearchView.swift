@@ -24,6 +24,9 @@ final class BookSearchModel {
         didSet {
             guard query != oldValue else { return }
             needsMore = false
+            // Editing the field mid-lookup means you've moved on; without this
+            // the looked-up book's picker would open over your typing.
+            if isSearching, lookupISBN != nil { clear() }
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 clear()
             }
@@ -44,7 +47,8 @@ final class BookSearchModel {
             // language — a menu pick is a deliberate act, like pressing Search.
             // Nothing searched yet means nothing to re-run, and it's the
             // *searched* text, not whatever has been typed since.
-            if let searchedQuery { run(searchedQuery) }
+            // An ISBN names one edition, so language has no say in it.
+            if let searchedQuery, lookupISBN == nil { run(searchedQuery) }
         }
     }
 
@@ -55,7 +59,7 @@ final class BookSearchModel {
             .flatMap(SearchLanguage.init(rawValue:)) ?? .default
     }
 
-    private(set) var results: [OpenLibraryClient.WorkResult] = []
+    private(set) var results: [OpenLibraryClient.EditionChoice] = []
     private(set) var isSearching = false
     private(set) var errorMessage: String?
     private(set) var hasSearched = false
@@ -69,6 +73,10 @@ final class BookSearchModel {
     /// lone very common word. The screen says "keep typing" rather than
     /// nothing, because a press that silently does nothing reads as a dead key.
     private(set) var needsMore = false
+
+    /// The ISBN behind what's on screen, scanned or typed, or nil for a search
+    /// by words.
+    private(set) var lookupISBN: String?
 
     private var searchTask: Task<Void, Never>?
     private let client = OpenLibraryClient()
@@ -98,8 +106,17 @@ final class BookSearchModel {
     }
 
     /// The Search key, on a field with something in it.
-    func search() {
+    ///
+    /// **A typed ISBN is looked up, not searched for.** The search is filtered
+    /// by language, and for an ISBN that means the one matching edition must be
+    /// labelled with it. Plenty carry no language at all, so a book you own
+    /// came back as nothing while its title found it.
+    func search(onFound: @escaping (OpenLibraryClient.EditionChoice) -> Void) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let isbn = ISBN.fromTyped(trimmed) {
+            lookUp(isbn: isbn, typedAs: trimmed, onFound: onFound)
+            return
+        }
         guard Self.isSearchable(trimmed) else {
             clear()
             needsMore = true
@@ -108,8 +125,38 @@ final class BookSearchModel {
         run(trimmed)
     }
 
+    /// Looks up one exact edition. `onFound` opens the edition picker; the book
+    /// is also left as the one result, so Back from the picker lands on it.
+    /// `typedAs` keeps your own text in the field; a scan fills in the ISBN.
+    func lookUp(
+        isbn: String,
+        typedAs typed: String? = nil,
+        onFound: @escaping (OpenLibraryClient.EditionChoice) -> Void
+    ) {
+        clear()
+        query = typed ?? isbn
+        lookupISBN = isbn
+        searchedQuery = query
+        isSearching = true
+
+        searchTask = Task {
+            do {
+                let found = try await client.lookUp(isbn: isbn)
+                guard !Task.isCancelled else { return }
+                results = found.map { [$0] } ?? []
+                if let found { onFound(found) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                errorMessage = error.localizedDescription
+            }
+            isSearching = false
+            hasSearched = true
+        }
+    }
+
     private func run(_ trimmed: String) {
         searchTask?.cancel()
+        lookupISBN = nil
         searchedQuery = trimmed
         needsMore = false
         errorMessage = nil
@@ -130,7 +177,7 @@ final class BookSearchModel {
 
             switch outcome {
             case .success(let found):
-                results = found
+                results = found.map { OpenLibraryClient.EditionChoice(work: $0) }
                 hasSearched = true
             case .failure(OpenLibraryError.httpStatus(422)):
                 // Open Library refusing the query, not failing: a lone very
@@ -155,6 +202,7 @@ final class BookSearchModel {
         hasSearched = false
         isSearching = false
         searchedQuery = nil
+        lookupISBN = nil
         needsMore = false
     }
 }
@@ -177,7 +225,11 @@ struct SearchView: View {
     /// Held here rather than left implicit so adding a book can pop the edition
     /// picker — the tab keeps this view alive, so an unmanaged stack would
     /// still be sitting on the picker the next time search opens.
-    @State private var path: [OpenLibraryClient.WorkResult] = []
+    @State private var path: [OpenLibraryClient.EditionChoice] = []
+    @State private var scanning = false
+    /// Held until the camera sheet has gone: pushing the picker while a sheet
+    /// is still sliding away is a presentation SwiftUI can drop.
+    @State private var scannedISBN: String?
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
@@ -223,8 +275,8 @@ struct SearchView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) { languageMenu }
             }
-            .navigationDestination(for: OpenLibraryClient.WorkResult.self) { work in
-                EditionPickerView(purpose: .add(work)) { bookID in
+            .navigationDestination(for: OpenLibraryClient.EditionChoice.self) { choice in
+                EditionPickerView(purpose: .add(choice.work, scanned: choice.scanned)) { bookID in
                     // Leave first, then tear down: popping the picker while
                     // it's still on screen would animate a pop the user sees
                     // on the way out.
@@ -232,6 +284,12 @@ struct SearchView: View {
                     path.removeAll()
                     model.reset()
                 }
+            }
+        }
+        .sheet(isPresented: $scanning, onDismiss: finishScan) {
+            BarcodeScannerView { isbn in
+                scannedISBN = isbn
+                scanning = false
             }
         }
         // Opaque, edge to edge: as a plain layer nothing else paints behind us.
@@ -284,8 +342,19 @@ struct SearchView: View {
             leave()
             return
         }
-        model.search()
+        model.search { path = [$0] }
         fieldFocused = false
+    }
+
+    /// Runs however the camera closed. Backing out of it on a blank field puts
+    /// the keyboard back, as this screen always opens.
+    private func finishScan() {
+        guard let isbn = scannedISBN else {
+            if model.query.isEmpty { fieldFocused = true }
+            return
+        }
+        scannedISBN = nil
+        model.lookUp(isbn: isbn) { path = [$0] }
     }
 
     /// Leaves search. Drops focus first so returning starts from a clean state
@@ -359,6 +428,23 @@ struct SearchView: View {
                 }
                 .accessibilityLabel("Clear search")
             }
+
+            // Absent where there's no scanner (the simulator) rather than
+            // disabled: nothing here offers a control that does nothing.
+            if BarcodeScannerView.isSupported {
+                Button {
+                    fieldFocused = false
+                    scanning = true
+                } label: {
+                    Image(systemName: "barcode.viewfinder")
+                        .font(.title3)
+                        // A bigger target without a taller field.
+                        .padding(8)
+                        .contentShape(.rect)
+                        .padding(-8)
+                }
+                .accessibilityLabel("Scan a barcode")
+            }
         }
         .padding(10)
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 10))
@@ -385,6 +471,12 @@ struct SearchView: View {
             // blank screen for that long reads as nothing happening.
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if model.results.isEmpty && model.hasSearched && model.lookupISBN != nil {
+            ContentUnavailableView(
+                "Book not found",
+                systemImage: "barcode.viewfinder",
+                description: Text("Open Library has nothing under ISBN \(model.searchedQuery ?? model.query). Try searching for the title instead.")
+            )
         } else if model.results.isEmpty && model.hasSearched {
             // The searched text, not the field's: you may have typed since.
             ContentUnavailableView.search(text: model.searchedQuery ?? model.query)
@@ -392,9 +484,9 @@ struct SearchView: View {
             // Idle: the keyboard already fills the screen, so say nothing.
             Spacer()
         } else {
-            List(model.results) { work in
-                NavigationLink(value: work) {
-                    SearchResultRow(work: work)
+            List(model.results, id: \.work.id) { choice in
+                NavigationLink(value: choice) {
+                    SearchResultRow(work: choice.work)
                 }
             }
             .listStyle(.plain)

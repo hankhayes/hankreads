@@ -22,7 +22,8 @@ Want to Read books — see *The watch app*.
 app's own storage, every edit is saved immediately, and nothing waits on a
 network. Two optional document-picker grants hang off it: a **backup folder**
 (written to, see *Backup and restore*) and the **Obsidian vault** (read only,
-never written).
+never written). A third optional extra, a **GitHub gist**, gets a reading list
+for the owner's website on request (see *Publishing to the website*).
 
 There was a second target — `hankreadsd`, a sync server on the mac mini.
 **Retired 2026-08-31**; see *Retired* for what went and what deliberately
@@ -434,6 +435,35 @@ language, and claiming them for Russian would fill it with noise.
 install. `BookSearchModel.init` uses `.flatMap(SearchLanguage.init(rawValue:))
 ?? .default`. The model is the only writer: it persists on set, and
 `EditionPickerView`'s `@AppStorage` follows.
+
+### Scanning a barcode, or typing an ISBN (added 2027-01-01)
+
+The `barcode.viewfinder` button at the end of Add a Book's field opens the camera
+(`BarcodeScannerView`, VisionKit's `DataScannerViewController`). A scan opens the
+edition picker with **the edition in your hand first and selected**; nothing is
+added until you tap Add.
+
+- **`lookUp(isbn:)` sends two requests and joins them on the work key.**
+  `/isbn/<isbn>.json` is the full edition but often has no author; `search.json?
+  q=isbn:…` has the work and authors. Don't take search's first hit: one ISBN can
+  sit under several works. If they disagree, it searches `key:<the record's
+  work>`. Each takes ~0.4 s. A 404 from `/isbn/` means unknown, not failure.
+- **A typed ISBN takes the same lookup** (`ISBN.fromTyped`: 10 or 13 digits,
+  hyphens and spaces allowed, converted to 13). Under `language=eng` an ISBN
+  search returns nothing when that one edition is unlabelled or foreign
+  (`2070360024`: 0 results, 1 without the filter), so the owner's book was found
+  by title but not by ISBN. A bad check digit falls through to ordinary search.
+- **No language is sent**, and changing language doesn't re-run a lookup. It still
+  asks for `editions`, so a translation gets the title on its cover.
+- **The scanned edition is pinned in `visibleEditions`, not merged into
+  `editions`**: no filter can hide it, and the fan-out can't move it.
+- **`ISBN.fromBarcode` (`Shared/`)** takes only 978/979 with a valid check digit,
+  and not 979-0 (sheet music). Anything else shows a hint and keeps scanning;
+  older paperbacks have a shop UPC on the back.
+- **The lookup starts in the sheet's `onDismiss`**, so the picker isn't pushed
+  while the camera is sliding away. Editing the field mid-lookup cancels it.
+- **The button is hidden where `isSupported` is false**, the simulator included.
+  The camera needs `NSCameraUsageDescription` but no entitlement.
 
 ### Adding a book you already have
 
@@ -1018,7 +1048,8 @@ can't compile outside iOS, and the parser is the half worth checking headlessly.
 
 ## Retired: the sync protocol and `hankreadsd` (2026-08-31)
 
-**There is no server.** The only network traffic is HTTPS to Open Library. The
+**There is no server.** The only network traffic is HTTPS to Open Library, and
+to GitHub when you tap Publish (see *Publishing to the website*). The
 daemon went with everything that existed for it: `SyncClient`, `ServerSettings`,
 the outbox and `sync()` loop, `SyncRequest`/`SyncResponse`,
 `LibrarySnapshot.version`, the bearer token, the Settings server section,
@@ -1192,6 +1223,45 @@ a free team and in the simulator. **The cost is cosmetic: a plain folder icon.**
 - `NSFileCoordinator` is not used: there's only one writer, and the write is
   `.atomic`, so iCloud only ever sees the finished file.
 
+## Publishing to the website (added 2026-12-18)
+
+Settings → Website → **Publish reading list** writes `reading.json` into a
+GitHub gist, and hankhayes.com (a static Cloudflare Pages site, no build step)
+fetches it in the browser. **On request only**, the owner's ask ("a button…
+whenever I want"); nothing publishes in the background.
+
+- **Why a gist:** no server, no worker, one `PATCH /gists/{id}`. Its stable raw
+  URL, `gist.githubusercontent.com/<user>/<id>/raw/reading.json`, serves the
+  latest version with `Access-Control-Allow-Origin: *` and `max-age=300`
+  (checked 2026-12-18). **Not the gist page's Raw button**, which links to a
+  URL pinned to one revision that never changes. Settings shows the right URL
+  after the first publish, since GitHub's answer is what names the owner.
+- **Rejected: committing to the site's repo.** Every publish would redeploy
+  Pages and put the owner's local clone behind, so the next `git push` from it
+  would be refused until it pulled.
+- **The feed (`ReadingFeed`, `Shared/`)** is `reading` (Home's Currently
+  Reading, in its order) and `finished` (the **Finished shelf's first 20**, in
+  its order). Each entry: title, authors, ISBN, medium cover URL, Open Library
+  link (edition, else work), and `started` or `finished` as a local
+  `yyyy-MM-dd`. **More than ISBNs on purpose**: the site would otherwise have to
+  look each one up on Open Library, slowly, with gaps, and covers-by-ISBN is
+  rate-limited. **Never ratings, reviews, blurbs or DNFs.** The encoding is
+  sorted and stable, so republishing an unchanged library leaves no new gist
+  revision.
+- **An empty feed never publishes** (button disabled, and a guard in
+  `publish`). It would clear the list on the site, as a fresh install would
+  before its restore.
+- **Token: a classic GitHub token with only the `gist` scope.** GitHub's docs
+  name that scope for writing gists and say nothing of fine-grained tokens. It's
+  in the Keychain, `…ThisDeviceOnly`, so it doesn't ride a device backup to a
+  new phone; paste it again there. Gist id and owner are in `UserDefaults`,
+  device settings like the backup folder. A blank token field in the setup sheet
+  keeps the saved one.
+- **The gist field takes the page URL, a raw URL or the bare id**, and saves
+  only a hex id (`WebsitePublisher.gistID(from:)`), so a username can't be saved
+  as one. GitHub answers **404, not 403**, for a gist the token can't see, so a
+  wrong id and a token without access give the same message.
+
 ## Architecture
 
 ```
@@ -1224,11 +1294,13 @@ a free team and in the simulator. **The cost is cosmetic: a plain folder icon.**
     years offered, and **`LibrarySort`**.
   - `LibrarySnapshot.swift` — wire format, `Mutation`, `apply`, `WireFormat`
     (ISO-8601 on both ends — a mismatch silently corrupts every timestamp).
-  - `TitleCase.swift`, `AuthorLink.swift`, `WatchList.swift`.
+  - `TitleCase.swift`, `AuthorLink.swift`, `WatchList.swift`,
+    `ReadingFeed.swift`, `ISBN.swift`.
 - `HankReads/Services/` — `OpenLibraryClient` (search, editions, blurb,
   `makeBook`, `changingEdition(of:to:)`), `LocalCache`, `ObsidianVault`
   (**read-only, permanently**), `LibraryBackup` (the one place that writes to a
-  picked folder), `WatchSync`.
+  picked folder), `WatchSync`, `WebsitePublisher` (the gist, and the app's one
+  Keychain item).
 - `HankReads/Store/LibraryStore.swift` — the single source of truth on the
   phone. All book/session actions live here.
 - `HankReads/App/` — `Appearance`, `HomeLayout`, `SearchLanguage`,
@@ -1238,10 +1310,10 @@ a free team and in the simulator. **The cost is cosmetic: a plain folder icon.**
   value types, not stored; `LibraryView` owns the `LibrarySearch`.
 - `HankReads/Views/` — `RootView` (tab bar), `HomeView`, `EditHomeView` (**the
   one UIKit screen**, a `UITableView` for its reorder feel), `SearchView`,
-  `EditionPickerView`, `BookDetailsView`, `SessionSheets` (finish / abandon /
+  `BarcodeScannerView`, `EditionPickerView`, `BookDetailsView`, `SessionSheets` (finish / abandon /
   edit session / edit book), `LibraryView` (one `.sheet(isPresented:)` is safe
   there because it's the screen's only presenter), `SettingsView`,
-  `ObsidianIntroView`, `RestoreBackupView`, `BookNoteView`.
+  `ObsidianIntroView`, `RestoreBackupView`, `WebsiteSetupView`, `BookNoteView`.
   - `Components/` — `BookActions` (what a book offers), `BookActionButton`,
     `BookContextMenu`, `BookCover`, `CachedAsyncImage`, `ExpandableText`,
     `MarkdownBlock` / `MarkdownText`, `SearchReturnKey` (the UIKit traits for
@@ -1690,6 +1762,14 @@ swiftc -swift-version 6 -o watchtest main.swift Shared/*.swift
 swiftc -swift-version 6 -o covertest main.swift Shared/*.swift \
   HankReads/App/SearchLanguage.swift HankReads/Store/LibraryStore.swift \
   HankReads/Services/{LocalCache,OpenLibraryClient}.swift
+
+# Barcodes: which are ISBNs, and the live lookup
+swiftc -swift-version 6 -o isbntest main.swift Shared/*.swift \
+  HankReads/App/SearchLanguage.swift HankReads/Services/OpenLibraryClient.swift
+
+# Website feed: which books, the fields, what's never in it, the gist request
+swiftc -swift-version 6 -o feedtest main.swift Shared/*.swift \
+  HankReads/Services/WebsitePublisher.swift
 ```
 
 **The build lines are the durable part — the harness sources are not.** They
@@ -1849,6 +1929,28 @@ stands in for a picker grant.
   starting an *owned* book or editing a blurb doesn't. The context round-trips as
   `Data` only, survives non-Latin text, and reads empty/garbage/wrong-typed input
   as nil while an empty list reads as a list. 600 long rows encode to 57.5 KB.
+- *Website feed (107 checks):* `reading` is `currentlyReading` and `finished` is
+  `books(on: .finished)`, same order: a 1997 read added this month sorts last, a
+  re-read book takes its later date, one being re-read is under `reading` only,
+  and a finished book put back on the list stays. DNFs (with and without an end
+  date), finished-then-abandoned and never-opened books are absent. Capped at
+  the 20 newest. Fields: medium cover, edition link with a work fallback, ISBN-10
+  leading zeros kept, local-calendar days (23:59 and 00:01 land on different
+  days). **The JSON holds no rating, review, reason, blurb, id or flag**, no
+  `null`s, slashes unescaped, and the same library encodes byte-identically.
+  Empty for an empty, want-only or DNF-only library. `gistID(from:)` over 22
+  inputs (page, raw and revision URLs, fragments, a hex-looking username, old
+  decimal ids, garbage). The request is a `PATCH` with bearer token, API version,
+  and a body of `files` only, whose content is exactly the feed. Owner login
+  parsed and its absence tolerated; status codes mapped; `configure` refuses a
+  bad gist or a missing token and saves nothing.
+- *Barcodes and ISBNs (60 checks):* 978 and 979-8 accepted; bad check digit, UPC, ISMN,
+  other EANs, wrong lengths, hyphens and non-ASCII digits refused. Typed ISBN-10s (hyphens, spaces, X) convert; titles, years and
+  bad check digits don't. **Live:** six
+  ISBNs give the right work, title and edition, including one filed under two
+  works and one where the two routes disagree; an unknown one is nil. In the
+  simulator, with a faked scan: the button, the picker opening on the scanned
+  edition, and "Book not found".
 - *On real hardware (2026-08-31):* **the migration** — reinstalling over a
   pre-retirement install kept the library intact, with a real
   `library-cache.json` carrying `version` and `outbox`. **The backup scheme end
@@ -1867,6 +1969,13 @@ stands in for a picker grant.
 
 ### Not yet exercised
 
+- **The barcode camera itself**, which the simulator doesn't have: the permission
+  prompt, reading a real book, the not-an-ISBN hint, and the hand-off from the
+  closing sheet to the picker.
+- **Publishing to a real gist.** The request is harnessed, not sent; the first
+  live publish (and whether the site sees it within five minutes) is untested,
+  as is the Website section on screen. The simulator couldn't launch on
+  2026-12-18 ("CoreSimulator is out of date").
 - **The watch app on real hardware**, and the list updating after an edit on the
   phone (same `onChange` path, but not watched arriving).
 - **Anything requiring a tap.** The terminal has no accessibility permission, so
@@ -1938,7 +2047,6 @@ sync.** If it's revisited, the single-record shape is still the one — and
   one flat list; the natural companion to the sort chip.
 - **Reading progress** — a current-page field on the active session, the most
   obvious thing the spec leaves out.
-- **Barcode scanning** to add a book by its ISBN.
 - **A date picker on the abandon sheet.** It stamps today; the session editor
   can move it afterwards, which is why this hasn't been urgent.
 - **Backfilling set-aside dates** on sessions abandoned before 2026-08-30, which

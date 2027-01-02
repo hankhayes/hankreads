@@ -1,7 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The two folders the app is pointed at, and what's in the library.
+/// The two folders the app is pointed at, the website feed, and what's in the
+/// library.
 ///
 /// It used to open on host/port/token for the mac mini. That's gone with the
 /// server (2026-08-31) — there is nothing to configure to make the app work, and
@@ -10,6 +11,7 @@ struct SettingsView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(ObsidianVault.self) private var vault
     @Environment(LibraryBackup.self) private var backup
+    @Environment(WebsitePublisher.self) private var website
     @Environment(\.dismiss) private var dismiss
 
     /// The same key the app root reads, so picking a segment repaints
@@ -32,7 +34,7 @@ struct SettingsView: View {
     @State private var vaultError: String?
     @State private var backupError: String?
 
-    /// **One `.sheet(item:)` for both screens**, the same rule as the importer
+    /// **One `.sheet(item:)` for every screen**, the same rule as the importer
     /// above and as HomeView's: a second `.sheet(isPresented:)` alongside the
     /// first never presents.
     @State private var sheet: SheetTarget?
@@ -45,7 +47,7 @@ struct SettingsView: View {
     private enum PickTarget { case vault, backup }
 
     private enum SheetTarget: String, Identifiable {
-        case obsidianIntro, restoreBackup
+        case obsidianIntro, restoreBackup, websiteSetup
         var id: String { rawValue }
     }
 
@@ -94,6 +96,8 @@ struct SettingsView: View {
 
                 backupSection
 
+                websiteSection
+
                 Section("Library") {
                     LabeledContent("Books", value: "\(store.snapshot.books.count)")
                     LabeledContent("Sessions", value: "\(store.snapshot.sessions.count)")
@@ -115,6 +119,8 @@ struct SettingsView: View {
                     ObsidianIntroView { pickingVaultAfterIntro = true }
                 case .restoreBackup:
                     RestoreBackupView()
+                case .websiteSetup:
+                    WebsiteSetupView()
                 }
             }
         }
@@ -184,6 +190,74 @@ struct SettingsView: View {
         case .empty:              ("There's nothing in the library to back up yet.", false)
         case .failed(let reason): (reason, true)
         case nil:                 nil
+        }
+    }
+
+    // MARK: - Website
+
+    @ViewBuilder
+    private var websiteSection: some View {
+        Section {
+            if website.isConfigured {
+                if let last = website.lastPublishedAt {
+                    LabeledContent(
+                        "Last published",
+                        value: last.formatted(.relative(presentation: .named))
+                    )
+                }
+
+                Button {
+                    Task { await website.publish(store.snapshot.readingFeed) }
+                } label: {
+                    HStack {
+                        Text("Publish reading list")
+                        Spacer()
+                        if website.isWorking { ProgressView() }
+                    }
+                }
+                // An empty feed would clear the list on the site: a fresh
+                // install before its restore, most likely.
+                .disabled(website.isWorking || store.snapshot.readingFeed.isEmpty)
+
+                // What the site fetches. Only known after the first publish,
+                // since GitHub's answer is what says whose gist it is. Long-press
+                // to copy.
+                if let url = website.feedURL {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Feed address")
+                        Text(url.absoluteString)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+
+                Button("Change gist or token…") { sheet = .websiteSetup }
+                Button("Disconnect", role: .destructive) { website.forget() }
+            } else {
+                Button("Set up publishing…") { sheet = .websiteSetup }
+            }
+
+            if let message = websiteStatus {
+                Text(message.text)
+                    .font(.caption)
+                    .foregroundStyle(message.isError ? .red : .secondary)
+            }
+        } header: {
+            Text("Website")
+        } footer: {
+            Text("Publishes the \(ReadingFeed.finishedLimit) books you finished most "
+                 + "recently, and what you're reading now, to a GitHub gist your "
+                 + "website can fetch. Titles, authors, ISBNs, covers and dates; "
+                 + "never ratings or reviews.")
+        }
+    }
+
+    private var websiteStatus: (text: String, isError: Bool)? {
+        switch website.lastOutcome {
+        case .published(let count): ("Published \(count) \(count == 1 ? "book" : "books").", false)
+        case .failed(let reason):   (reason, true)
+        case nil:                   nil
         }
     }
 
